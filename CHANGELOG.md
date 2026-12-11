@@ -430,6 +430,9 @@ a row of a printed table has the fields of the object it stands for.
   table of the common errors, and link their tutorials. A glossary defines
   the terms. A test runs every example of the reference pages, every guide
   page and the README, and checks what they print.
+- **`NNODELY_AI_GUIDE.md`**, a reference for AI coding assistants, is
+  installed with the package, next to its code. Give it to an assistant to
+  write nnodely code: the README shows how to find it.
 
 - **Options with a fixed set of names are `StrEnum`s**, each in the module
   that uses it and exported by `nnodely`: `IntegrationMethod`

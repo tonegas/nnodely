@@ -37,7 +37,7 @@ nnodely is not a replacement for general-purpose deep learning frameworks: it is
 <p align="center">
   📖 <a href="https://nnodely.readthedocs.io/"><b>Documentation</b></a> •
   🚀 <a href="https://github.com/tonegas/nnodely-applications"><b>Applications</b></a> •
-  🤖 <a href="https://github.com/tonegas/nnodely/blob/main/NNODELY_AI_GUIDE.md"><b>Guide for AI assistants</b></a>
+  🤖 <a href="https://github.com/tonegas/nnodely/blob/main/src/nnodely/NNODELY_AI_GUIDE.md"><b>Guide for AI assistants</b></a>
 </p>
 
 ## Install
@@ -126,18 +126,18 @@ nnodely/
 ├── src/nnodely/
 │   ├── core/       # Modely, DataLoader, streams, graph, validation
 │   ├── layers/     # every block of the table above
-│   └── utils/      # printers, plots, seeding
+│   ├── utils/      # printers, plots, seeding
+│   └── NNODELY_AI_GUIDE.md  # reference for AI coding assistants
 ├── docs/           # documentation, built on Read the Docs
 ├── tests/          # unit and integration tests, run on all three backends
-├── imgs/           # images used in the README and the documentation
-└── NNODELY_AI_GUIDE.md  # reference for AI coding assistants
+└── imgs/           # images used in the README and the documentation
 ```
 
 </details>
 
 ## Writing nnodely code with an AI assistant
 
-The repository ships [`NNODELY_AI_GUIDE.md`](https://github.com/tonegas/nnodely/blob/main/NNODELY_AI_GUIDE.md),
+nnodely ships [`NNODELY_AI_GUIDE.md`](https://github.com/tonegas/nnodely/blob/main/src/nnodely/NNODELY_AI_GUIDE.md),
 a reference written for LLMs and coding agents rather than for people. It is dense on purpose and covers what an assistant needs to produce working code on the first attempt:
 
 - the hard rules of the library: lifecycle order, how objectives and targets work, naming and weight sharing.
@@ -158,8 +158,15 @@ J dw/dt = K i - b w, with J, K and b unknown. I have CSV files with columns
 time, current, omega sampled at 1 kHz. Identify J, K and b.
 ```
 
+The guide is installed with the package, next to its code. This prints
+where:
+
+```bash
+python -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('nnodely').origin).with_name('NNODELY_AI_GUIDE.md'))"
+```
+
 Agents that can read URLs can fetch the raw file directly from
-`https://raw.githubusercontent.com/tonegas/nnodely/main/NNODELY_AI_GUIDE.md`.
+`https://raw.githubusercontent.com/tonegas/nnodely/main/src/nnodely/NNODELY_AI_GUIDE.md`.
 Every behavior the guide marks as verified was checked against the code, so keep it in sync when the API changes.
 
 ## Coming from nnodely 1.x
