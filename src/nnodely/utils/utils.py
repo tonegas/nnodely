@@ -39,16 +39,23 @@ def _per_slice_initializer(initializer, draw_shape):
     base = cast(keras.initializers.Initializer, keras.initializers.get(initializer))
 
     def initialize(shape, dtype=None):
-        # A random initializer draws its seed once and then repeats itself, so
-        # reusing one instance would give every slice the same values.
         config = base.get_config()
-        slices = []
-        for index in range(math.prod(shape) // math.prod(draw_shape)):
-            slice_config = dict(config)
-            if slice_config.get("seed") is not None:
-                slice_config["seed"] = config["seed"] + index
-            slices.append(type(base).from_config(slice_config)(draw_shape, dtype=dtype))
-        return keras.ops.reshape(keras.ops.stack(slices, axis=0), shape)
+
+        def draw(index):
+            # A random initializer draws its seed once and then repeats itself,
+            # so reusing one instance would give every slice the same values.
+            seed = config.get("seed")
+            slice_config = config if seed is None else {**config, "seed": seed + index}
+            return type(base).from_config(slice_config)(draw_shape, dtype=dtype)
+
+        count = math.prod(shape) // math.prod(draw_shape)
+        # JAX compiles even an eager stack, at a cost that grows with the
+        # square of its operands: the slices are stacked 128 at a time.
+        chunks = [
+            keras.ops.stack([draw(i) for i in range(start, min(start + 128, count))])
+            for start in range(0, count, 128)
+        ]
+        return keras.ops.reshape(keras.ops.concatenate(chunks), shape)
 
     return initialize
 

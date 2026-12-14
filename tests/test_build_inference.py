@@ -413,6 +413,38 @@ def test_a_file_that_is_not_an_nnodely_2_model_is_refused(tmp_path):
         Modely.load(tmp_path / "model")
 
 
+def test_a_model_saved_in_format_version_18_still_loads(tmp_path):
+    import json
+
+    from nnodely import Sin
+    from nnodely.layers.fuzzify import Fuzzify, Triangular
+    from nnodely.layers.localmodel import LocalModel
+
+    x, g = Input("v18_x", tw=2), Input("v18_g", tw=1)
+    mu = Fuzzify(centers=[0.0, 1.0, 2.0], function=Triangular)(g)
+    y = LocalModel(Sin(), name="v18_local")(x, mu)
+    model = Modely("v18", inputs=[x, g], outputs=[Output("v18_y", y)]).build()
+    model.save(tmp_path / "model")
+
+    # Version 18 gave the shared input of a LocalModel to its 3 cells in one
+    # copy per cell, one edge each.
+    for config in (tmp_path / "model").rglob("model.json"):
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        for node in saved["nodes"]:
+            if node["class_name"].endswith("_CellStack"):
+                node["preds"] = node["preds"] * 3
+        config.write_text(json.dumps({**saved, "version": 18}))
+
+    data = {
+        "v18_x": np.array([[[0.5], [1.0]]], dtype=np.float32),
+        "v18_g": np.array([[[0.7]]], dtype=np.float32),
+    }
+    np.testing.assert_allclose(
+        to_numpy(Modely.load(tmp_path / "model")(data)["v18_y"]),
+        to_numpy(model(data)["v18_y"]),
+    )
+
+
 def test_a_model_keeps_its_own_lists_of_inputs_and_outputs():
     # Once a model kept the very lists it was declared with: one reused for a
     # second model changed the first, which then returned an output it was

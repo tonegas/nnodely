@@ -1,3 +1,4 @@
+import keras
 import numpy as np
 import pytest
 from conftest import to_numpy
@@ -953,6 +954,21 @@ def test_a_parameter_given_draw_is_drawn_as_a_layer_draws_its_weights():
     assert 0.9 * _glorot_limit(5, 1) < np.abs(drawn).max() <= _glorot_limit(5, 1)
     # Without draw, the initializer reads the whole value, as Keras does.
     assert np.abs(to_numpy(whole.param)).max() < 0.5
+
+
+def test_slices_drawn_by_the_hundred_keep_their_seed_and_their_place():
+    from nnodely.utils.utils import _per_slice_initializer
+
+    # More slices than one chunk of the stack that joins them.
+    initialize = _per_slice_initializer(
+        keras.initializers.GlorotUniform(seed=3), (5, 2)
+    )
+    drawn = to_numpy(initialize((300, 5, 2), dtype="float32"))
+    for index in (0, 127, 128, 299):
+        alone = keras.initializers.GlorotUniform(seed=3 + index)(
+            (5, 2), dtype="float32"
+        )
+        np.testing.assert_array_equal(drawn[index], to_numpy(alone))
 
 
 def test_draw_must_tile_the_value_and_is_ignored_by_a_given_value():
