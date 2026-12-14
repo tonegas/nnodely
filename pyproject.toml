@@ -103,6 +103,7 @@ python_functions = ["test_*"]
 addopts = "-ra"
 markers = [
   "slow: marks tests that perform longer-running training or application workflows",
+  "extended: skipped on pull requests to develop; other fast tests cover the code it runs",
 ]
 
 [tool.coverage.run]

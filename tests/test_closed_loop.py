@@ -691,6 +691,7 @@ def test_loop_constant_initial_batched():
     )
 
 
+@pytest.mark.extended
 def test_loop_with_batchnorm_train():
     # A BatchNorm in the body updates its moving statistics at every rollout
     # step while training, also on JAX, where the rollout runs through scan.
@@ -1059,6 +1060,7 @@ def test_buffer():
     )
 
 
+@pytest.mark.slow
 def test_a_loop_never_takes_another_object_for_a_node_of_its_step():
     # The step keys the copies it makes by id. When the body is the model
     # itself, the copies were dropped: an object made later could be given

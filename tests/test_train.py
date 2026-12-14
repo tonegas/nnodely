@@ -166,6 +166,7 @@ def test_train_with_parameters():
     )
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear():
     input1 = Input("in1", tw=1)
     target = Input("target1", tw=1)
@@ -243,6 +244,7 @@ def test_training_values_fir_linear():
     assert_weights([-51.0], [[-51.0]], [-15.0])
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear_only_model():
     ## The old test trained one sub-model at a time (`trainModel(models=...)`);
     ## the new API has a single model, so the other block is frozen instead
@@ -328,6 +330,7 @@ def test_training_values_fir_linear_only_model():
     assert_weights([1.0], [[-3.0]], [-3.0])
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear_more_samples():
     input1 = Input("in1", tw=1)
     target = Input("out1", tw=1)
@@ -409,6 +412,7 @@ def test_training_values_fir_linear_more_samples():
     assert_weights([-162.75], [[-162.75]], [-15.75])
 
 
+@pytest.mark.extended
 def test_training_values_linear_fir_window():
     input1 = Input("in1", dim=2, tw=2)
     target = Input("target", tw=1)
@@ -608,6 +612,7 @@ def test_training_values_fir_and_linear_closed_loop():
     assert_weights([1.0], [[-3.0]], [-3.0])
 
 
+@pytest.mark.extended
 def test_training_values_linear():
     input1 = Input("in1", tw=1)
     target = Input("out1", tw=1)
@@ -937,6 +942,7 @@ def test_resolve_loss_instance_and_config():
     )
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("loss_name", ["mse", "mae", "huber", "log_cosh"])
 def test_train_with_named_loss(loss_name):
     input_node = Input(f"{loss_name}_input", tw=1)
@@ -1032,6 +1038,7 @@ def test_train_with_custom_loss_function():
     np.testing.assert_allclose(to_numpy(linear.weights["bias"].param), [1.4], atol=1e-5)
 
 
+@pytest.mark.extended
 def test_train_with_loop():
     state = Input("state", tw=1)
     x = Input("x", seq=5, tw=1)
@@ -1107,6 +1114,7 @@ def test_train_with_loop():
     assert history.losses["loss"][-1] < history.losses["loss"][0]
 
 
+@pytest.mark.extended
 @pytest.mark.skipif(
     keras.backend.backend() == "torch",
     reason="jit_compile on the torch backend is torch.compile, not XLA",

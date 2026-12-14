@@ -554,6 +554,7 @@ def test_concatenate_save_keras_and_html(tmp_path):
     assert '"class": "TimeConcatenate"' in html
 
 
+@pytest.mark.extended
 def test_equation_learner_save_keras_and_html(tmp_path):
     model = _equation_learner_model()
     inputs = {
@@ -677,6 +678,7 @@ def test_local_model_save_keras_and_html(tmp_path):
     assert "onnx_local_function" in html
 
 
+@pytest.mark.extended
 def test_local_model_with_fuzzy_product_round_trips(tmp_path):
     x = Input("save_local_x", dim=1, tw=3)
     j = Input("save_local_j", dim=1, tw=1)
@@ -1375,6 +1377,7 @@ def test_export_onnx_seq_ops_take_the_length_they_are_given(tmp_path):
         )
 
 
+@pytest.mark.extended
 @_LAYER_SUITE
 def test_save_load_behaves_like_original(tmp_path, model_factory):
     model = _randomize_trainable_weights(model_factory())
@@ -1411,6 +1414,7 @@ def test_loaded_model_rebuilt_with_new_minimizers_keeps_its_weights(
     _assert_same_outputs(loaded(dict(inputs)), expected)
 
 
+@pytest.mark.extended
 def test_fine_tune_a_loaded_model_with_its_own_minimizers(tmp_path):
     samples = np.linspace(0.0, 1.0, 64, dtype=np.float32)
     x = Input("fine_tune_x", dim=1, tw=3)
@@ -1848,6 +1852,7 @@ def test_a_called_model_is_saved_in_a_folder_of_its_own(tmp_path):
     ]
 
 
+@pytest.mark.extended
 def test_a_model_called_several_times_is_saved_once_and_loaded_as_one(tmp_path):
     block = _cascade_block("co_block").build()
     calls = [Input(f"co_x{i}", tw=3) for i in range(3)]
@@ -2337,6 +2342,7 @@ def test_a_loaded_model_reads_the_window_the_saved_one_read(tmp_path):
     )
 
 
+@pytest.mark.extended
 def test_a_parameter_read_by_several_models_loads_as_one(tmp_path):
     # Read by a Loop body, by a block and by the outer model, the gain (and
     # the kernel of the Fir both use) is one object, written in the file of

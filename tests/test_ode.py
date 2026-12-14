@@ -36,6 +36,7 @@ def _integrate_decay(method, steps, horizon=1.0):
     return float(to_numpy(result[f"x_{method}_{steps}"]).ravel()[0])
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("method, order", [("euler", 1), ("midpoint", 2), ("heun", 2)])
 def test_ode_convergence_order(method, order):
     # Halving the step must shrink the error by 2**order: that is what pins each
@@ -45,6 +46,7 @@ def test_ode_convergence_order(method, order):
     assert np.log2(coarse / fine) == pytest.approx(order, abs=0.2)
 
 
+@pytest.mark.extended
 def test_ode_rk4_accuracy():
     # Fourth order over ten steps already sits at the float32 noise floor, so the
     # order estimate is meaningless here and the absolute error is the check.
@@ -56,6 +58,7 @@ def test_ode_unknown_method():
         Ode(_decay, Input("x_bad_method", dim=1, tw=1), 0.1, method="dopri5")
 
 
+@pytest.mark.extended
 def test_ode_takes_a_member_of_ode_method_or_its_string():
     from nnodely import OdeMethod
 

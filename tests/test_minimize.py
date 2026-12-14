@@ -649,6 +649,7 @@ TRAINING_CASES = {
 }
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("case", TRAINING_CASES)
 def test_training_loss_compares_the_declared_signals(case):
     model, expected = TRAINING_CASES[case]()
@@ -660,6 +661,7 @@ def test_training_loss_compares_the_declared_signals(case):
     np.testing.assert_allclose(loss, sum(expected.values()), rtol=1e-5)
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("case", LOSS_CASES)
 def test_validation_loss_compares_the_declared_signals(case):
     model, expected = LOSS_CASES[case]()
@@ -714,6 +716,7 @@ LOSS_TYPES = {
 }
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("kind", LOSS_TYPES)
 def test_each_loss_type_is_the_one_trained_and_validated(kind):
     loss, reference = LOSS_TYPES[kind]
@@ -732,6 +735,7 @@ def test_each_loss_type_is_the_one_trained_and_validated(kind):
     )
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("swapped", [False, True], ids=["source_first", "target_first"])
 def test_source_is_the_prediction_and_target_the_reference(swapped):
     """An asymmetric loss sees ``y_true = target`` and ``y_pred = source``."""
@@ -763,6 +767,7 @@ def _proportional_data(model, gain=3.0, samples=8):
     return DataLoader(model, source={"x": x, "y": gain * x})
 
 
+@pytest.mark.extended
 def test_float_target_drives_the_source_to_it():
     x = Input("x", tw=1)
     k = Parameter(value=[1.0])
@@ -997,6 +1002,7 @@ def test_two_minimizers_on_one_source_each_log_their_own_loss():
     np.testing.assert_allclose(history.losses["loss"][0], squared + absolute, rtol=1e-5)
 
 
+@pytest.mark.extended
 def test_any_name_logs_a_loss_of_its_own_beside_the_totals():
     # A minimizer's loss is logged as loss_<name>, which no total of Keras
     # and no other name has: "val" once logged as val_loss, overwritten by
@@ -1032,6 +1038,7 @@ def test_any_name_logs_a_loss_of_its_own_beside_the_totals():
     np.testing.assert_allclose(history.losses["val_loss"][0], 4 * squared, rtol=1e-5)
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("gain", [0.0, 0.5, 1.0, 2.0])
 def test_a_gain_scales_the_step_its_minimizer_takes(gain):
     # loss = gain * (k - 3)^2 at x = 1: one SGD step moves k by 2 * lr * gain * 2
@@ -1048,6 +1055,7 @@ def test_a_gain_scales_the_step_its_minimizer_takes(gain):
     np.testing.assert_allclose(_value(k), 1.0 + 0.4 * gain, atol=1e-6)
 
 
+@pytest.mark.extended
 def test_gains_set_the_trade_off_between_conflicting_minimizers():
     # gain 1 pulls pred to 0, gain 2 pulls it to 3: the optimum is (0 + 2 * 3) / 3
     x = Input("x", tw=1)
@@ -1307,6 +1315,7 @@ def test_a_model_loop_is_minimized_on_its_outputs():
     assert _training_loss(model, data) == pytest.approx(LAG_LOSS, rel=1e-5)
 
 
+@pytest.mark.extended
 def test_a_loaded_model_loop_is_minimized_on_its_outputs_too(tmp_path):
     _, _, _, _, model = _lag("ml_loaded")
     model.build().save(tmp_path / "model")

@@ -339,6 +339,7 @@ def test_plot_writes_one_png_per_minimizer(tmp_path):
     assert returned == result.figures
 
 
+@pytest.mark.extended
 def test_plot_writes_a_file_of_its_own_for_every_figure(tmp_path):
     # Names alike once slugged, or alike but for case, and a minimizer named
     # like the history figure: each figure is a file of its own.
@@ -492,6 +493,7 @@ def _simulations(name):
     ]
 
 
+@pytest.mark.extended
 def test_validate_reports_the_loss_train_reports_on_the_same_data():
     ## Padded simulations: masked the same way
     name = "same_loss"

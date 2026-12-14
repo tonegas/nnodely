@@ -283,6 +283,7 @@ def test_composition_shares_the_body_weights():
     )
 
 
+@pytest.mark.extended
 def test_training_a_composed_model_trains_the_block():
     """The consequence of sharing: fitting the composed graph moves the
     block's own weights, and the block evaluates with them afterwards."""
@@ -738,6 +739,7 @@ def test_a_block_reads_the_newest_sample_of_a_wider_stream_it_is_bound_to():
     )
 
 
+@pytest.mark.extended
 def test_model_augmentation(tmp_path):
     rng = np.random.default_rng(0)
     xs = rng.uniform(-1, 1, 400)

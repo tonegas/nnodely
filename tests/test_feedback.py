@@ -124,6 +124,7 @@ CONSTRUCTIONS = {
 }
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("seeded", [False, True], ids=["from_zero", "from_y0"])
 @pytest.mark.parametrize("construction", list(CONSTRUCTIONS))
 def test_every_way_of_writing_the_integrator_rolls_out_the_same(

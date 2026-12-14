@@ -714,6 +714,7 @@ def _index_column(table) -> list[str]:
     return rows
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize(
     "table", ["parameters", "models", "inputs", "outputs", "minimizers"]
 )

@@ -347,6 +347,7 @@ def test_two_inputs_of_one_name_are_refused():
         model.build()
 
 
+@pytest.mark.extended
 def test_a_build_that_fails_leaves_the_model_as_it_was():
     # A failed build once left the model with the outputs of the build it
     # attempted and the Keras model of the one before: with the minimizer
