@@ -956,18 +956,25 @@ def test_a_parameter_given_draw_is_drawn_as_a_layer_draws_its_weights():
     assert np.abs(to_numpy(whole.param)).max() < 0.5
 
 
-def test_slices_drawn_by_the_hundred_keep_their_seed_and_their_place():
+@pytest.mark.parametrize("draw", [(4,), (5, 2), (2, 3, 4)])
+def test_variance_scaling_draws_every_slice_at_the_scale_of_its_own_fans(draw):
     from nnodely.utils.utils import _per_slice_initializer
 
-    # More slices than one chunk of the stack that joins them.
-    initialize = _per_slice_initializer(
-        keras.initializers.GlorotUniform(seed=3), (5, 2)
-    )
-    drawn = to_numpy(initialize((300, 5, 2), dtype="float32"))
-    for index in (0, 127, 128, 299):
-        alone = keras.initializers.GlorotUniform(seed=3 + index)(
-            (5, 2), dtype="float32"
-        )
+    # Drawn in one go, yet within the limit of one slice, which they reach.
+    fans = {(4,): (4, 4), (5, 2): (5, 2), (2, 3, 4): (6, 8)}[draw]
+    initialize = _per_slice_initializer("glorot_uniform", draw)
+    drawn = np.abs(to_numpy(initialize((300, *draw), dtype="float32")))
+    assert 0.99 * _glorot_limit(*fans) < drawn.max() <= _glorot_limit(*fans)
+
+
+def test_an_initializer_that_reads_the_shape_draws_each_slice_with_its_own_seed():
+    from nnodely.utils.utils import _per_slice_initializer
+
+    # Orthogonal reads the shape it fills, so it draws one slice at a time.
+    initialize = _per_slice_initializer(keras.initializers.Orthogonal(seed=3), (5, 2))
+    drawn = to_numpy(initialize((4, 5, 2), dtype="float32"))
+    for index in range(4):
+        alone = keras.initializers.Orthogonal(seed=3 + index)((5, 2), dtype="float32")
         np.testing.assert_array_equal(drawn[index], to_numpy(alone))
 
 

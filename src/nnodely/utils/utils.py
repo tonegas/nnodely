@@ -26,36 +26,55 @@ def _serialized_initializer(initializer):
     return keras.initializers.serialize(initializer)
 
 
+# Initializers whose values do not depend on the shape they fill.
+_SHAPELESS = (
+    keras.initializers.Constant,
+    keras.initializers.Zeros,
+    keras.initializers.Ones,
+    keras.initializers.RandomNormal,
+    keras.initializers.RandomUniform,
+    keras.initializers.TruncatedNormal,
+)
+
+
 def _per_slice_initializer(initializer, draw_shape):
     """Fill a tensor with draws of ``initializer`` of shape ``draw_shape``,
     each as if it owned its own tensor, laid out one after the other.
 
     Variance scaling reads the fans from the shape it draws, so initialising
     ``[cells, features, out_features]`` in one shot would divide the scale by
-    the number of cells: a cell only ever sees ``features`` inputs. Drawn as
-    ``[features, out_features]`` each, every cell gets the scale of its own.
+    the number of cells: a cell only ever sees ``features`` inputs. So it
+    draws the whole tensor at once, its fans read from the axes of one slice,
+    as does an initializer that ignores the shape; any other draws the slices
+    one by one.
     """
     draw_shape = tuple(int(axis) for axis in draw_shape)
     base = cast(keras.initializers.Initializer, keras.initializers.get(initializer))
+    whole = isinstance(base, _SHAPELESS)
+    if isinstance(base, keras.initializers.VarianceScaling) and base.input_axes is None:
+        # Drawn as (slices, *draw_shape), the fans read from the axes of one
+        # slice as compute_fans reads them from draw_shape alone.
+        axes = list(range(1, len(draw_shape) + 1))
+        fans = {
+            "input_axes": axes[:-1] if len(axes) > 1 else axes,
+            "output_axes": axes[:-2] + axes[-1:],
+        }
+        base, whole = type(base).from_config({**base.get_config(), **fans}), True
 
     def initialize(shape, dtype=None):
-        config = base.get_config()
-
-        def draw(index):
-            # A random initializer draws its seed once and then repeats itself,
-            # so reusing one instance would give every slice the same values.
-            seed = config.get("seed")
-            slice_config = config if seed is None else {**config, "seed": seed + index}
-            return type(base).from_config(slice_config)(draw_shape, dtype=dtype)
-
         count = math.prod(shape) // math.prod(draw_shape)
-        # JAX compiles even an eager stack, at a cost that grows with the
-        # square of its operands: the slices are stacked 128 at a time.
-        chunks = [
-            keras.ops.stack([draw(i) for i in range(start, min(start + 128, count))])
-            for start in range(0, count, 128)
-        ]
-        return keras.ops.reshape(keras.ops.concatenate(chunks), shape)
+        if whole:
+            return keras.ops.reshape(base((count, *draw_shape), dtype=dtype), shape)
+        # A random initializer draws its seed once and then repeats itself, so
+        # reusing one instance would give every slice the same values.
+        config = base.get_config()
+        slices = []
+        for index in range(count):
+            slice_config = dict(config)
+            if slice_config.get("seed") is not None:
+                slice_config["seed"] = config["seed"] + index
+            slices.append(type(base).from_config(slice_config)(draw_shape, dtype=dtype))
+        return keras.ops.reshape(keras.ops.stack(slices, axis=0), shape)
 
     return initialize
 
