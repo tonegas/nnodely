@@ -22,7 +22,7 @@ from nnodely import (
 from nnodely.core.layer import Layer
 from nnodely.layers.arithmetic import Add
 from nnodely.layers.fir import FirImpl
-from nnodely.layers.localmodel import LocalModel
+from nnodely.layers.localmodel import LocalModel, _CellStack
 from nnodely.layers.fuzzify import Fuzzify, Gaussian, Rectangular, Triangular
 from nnodely.core.layer import Identity
 import keras
@@ -1819,6 +1819,48 @@ def test_local_model_rejects_mismatched_inputs():
     sequence_activation = Fuzzify(centers=[0.0, 1.0], function=Triangular)([sequence])
     with pytest.raises(ValueError, match="activation 0 must have no sequence"):
         LocalModel(name="sequence_local")([x], [sequence_activation])
+
+
+def test_local_model_broadcasts_a_shared_input_to_every_cell():
+    # ------- The same value in every cell is one edge, not a copy per cell -------
+    x = Input("broadcast_x", dim=2, tw=3)
+    g = Input("broadcast_g", tw=1)
+    mu = Fuzzify(centers=[0.0, 1.0, 2.0], function=Triangular)(g)
+    shared = [
+        LocalModel(name="broadcast_none"),
+        LocalModel(Sin(), name="broadcast_sin"),
+        # Each weighted cell, taken from the broadcast, scaled by its own factor.
+        LocalModel(
+            Sin(),
+            output_function=lambda index: lambda streams: streams[0] * (index[0] + 1.0),
+            name="broadcast_scaled",
+        ),
+    ]
+    # A factory gives each cell a layer of its own: stacked, one edge per cell.
+    per_cell = LocalModel(lambda index: Sin(), name="broadcast_per_cell")
+    outputs = [Output(local.name, local(x, mu)) for local in [*shared, per_cell]]
+    model = Modely("broadcast", inputs=[x, g], outputs=outputs).build()
+
+    for local in [*shared, per_cell]:
+        assert local._model is not None
+        stack = next(n for n in local._model._order if isinstance(n, _CellStack))
+        assert len(stack._preds) == (3 if local is per_cell else 1)
+
+    # Within the centers the memberships add up to 1: the result is the cell.
+    # With the factors 1, 2, 3 of the cells it is (1 + g) times the cell.
+    data = {
+        "broadcast_x": np.linspace(-2.0, 2.0, 24, dtype=np.float32).reshape(4, 3, 2),
+        "broadcast_g": np.linspace(0.2, 1.8, 4, dtype=np.float32).reshape(4, 1, 1),
+    }
+    result = model(data)
+    expected = {
+        "broadcast_none": data["broadcast_x"],
+        "broadcast_sin": np.sin(data["broadcast_x"]),
+        "broadcast_scaled": (1.0 + data["broadcast_g"]) * np.sin(data["broadcast_x"]),
+        "broadcast_per_cell": np.sin(data["broadcast_x"]),
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(to_numpy(result[name]), value, rtol=1e-5, atol=1e-6)
 
 
 def test_equation_learner_composes_symbolic_functions_and_multiple_inputs():

@@ -204,11 +204,13 @@ class CellSumImpl(keras.layers.Layer):
 class _CellWeight(Multiply):
     """A stack of cells weighted by their memberships, of dim ``(N,)``, which
     line up with the stack's last dim axis, a broadcast plain arithmetic
-    refuses. Either may hold one sample of the window, weighed along the
+    refuses. A stack of one cell, the same in every cell, broadcasts to all of
+    them. Either may hold one sample of the window, weighed along the
     other's: :class:`LocalModel` checks the windows."""
 
     def output_shape(self, *inputs):
         stack, mu = inputs[0].shape, inputs[1].shape
+        stack = stack.replace(dim=(*stack.dim[:-1], mu.dim[0]))
         if stack.tw is None:
             return stack
         return stack.replace(tw=max(stack.tw, mu.tw))
@@ -589,7 +591,8 @@ class LocalModel:
                         f"{self.name}: without an input function the input is "
                         f"weighted as it is, so there must be one, got {len(inputs)}."
                     )
-                # The same for every cell: evaluated once.
+                # The same for every cell: evaluated once, and stacked once,
+                # since the memberships broadcast it to every cell.
                 shared = inputs[0] if function is None else function(inputs)
                 if isinstance(shared, list):
                     raise ValueError(
@@ -597,7 +600,7 @@ class LocalModel:
                         f"to each of the {len(inputs)} inputs, and a cell is one "
                         "stream: pass one input, or a function that combines them."
                     )
-                values = [shared] * len(indices)
+                values = [shared]
             else:
                 values = [
                     self._cell("in", function, i, index)(inputs)

@@ -95,7 +95,7 @@ class _Loading:
 
 class ModelSerializer:
     FORMAT = "nnodely"
-    VERSION = 18
+    VERSION = 19
 
     @staticmethod
     def serialize(model, path, *, weights: bool | str = True, saving=None):
@@ -362,11 +362,13 @@ class ModelSerializer:
                 f"{config_path} is not a model saved by nnodely 2: models saved "
                 "with nnodely 1.x cannot be loaded."
             )
-        if data.get("version") != ModelSerializer.VERSION:
+        # Version 18 stacked the shared input of a LocalModel in one copy per
+        # cell, nodes version 19 still reads.
+        if data.get("version") not in (18, ModelSerializer.VERSION):
             raise ValueError(
                 f"{config_path} was saved in format version {data.get('version')}, "
-                f"and this nnodely reads version {ModelSerializer.VERSION} only: "
-                "declare the model again with this nnodely and save it."
+                f"and this nnodely reads versions 18 and {ModelSerializer.VERSION} "
+                "only: declare the model again with this nnodely and save it."
             )
 
         model = ModelSerializer.deserialize(data, path, loading=loading)
