@@ -1047,6 +1047,7 @@ def _fir_expected(values, kernel, bias=0.5):
     return out + bias
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize(
     "dim, features, expected",
     [
@@ -1403,6 +1404,7 @@ def test_fir_trains_the_parameters_it_is_given():
     assert not np.allclose(to_numpy(b.param), 0.0)
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("given", [("kernel",), ("bias",), ("kernel", "bias")])
 def test_fir_with_parameters_round_trips_through_save_and_keras(tmp_path, given):
     x = Input("fir_kept_x", dim=2, tw=3)

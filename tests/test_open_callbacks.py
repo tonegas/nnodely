@@ -1058,6 +1058,7 @@ def test_a_fed_back_input_inside_a_block_called_twice_is_no_output_of_the_caller
         ).loop()
 
 
+@pytest.mark.slow
 def test_a_hidden_state_starts_from_its_init_in_every_rollout():
     # x.feedback(stream, init=..., hidden=True): the model's own memory, which
     # starts from its init and which no data seeds.

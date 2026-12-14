@@ -873,6 +873,7 @@ def test_windowed_target_is_not_shifted_again():
     np.testing.assert_array_equal(windowed["next_y"] - windowed["next_x"], 1)
 
 
+@pytest.mark.extended
 def test_windowed_data_reads_several_dynamic_lengths_from_its_shape():
     from nnodely import Parameter
 

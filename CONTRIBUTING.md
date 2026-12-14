@@ -49,11 +49,15 @@ nvim .` in the project root.
 
 ```bash
 uv run pytest tests -m "not slow"                  # the fast suite, under a minute
+uv run pytest tests -m "not slow and not extended" # what pull requests to develop run
 uv run pytest tests                                # everything
 KERAS_BACKEND=torch uv run pytest tests -m "not slow"
 ```
 
 - A test that takes 1 s or more is marked `@pytest.mark.slow`.
+- A test of 0.1 s or more whose branches other fast tests also cover is
+  marked `@pytest.mark.extended`: pull requests to `develop` skip it. A test
+  that checks code outside nnodely, such as an ONNX export, never is.
 - Every behaviour change comes with a test; a bug fix with one that fails
   without it. Changes to documentation, comments or tooling alone need none.
 - A test for one backend only is marked so it is skipped on the others (see
@@ -92,8 +96,8 @@ In short: **let the tools do the work**.
 We support Python 3.11 and later (`requires-python` in `pyproject.toml` has no
 upper bound; Keras 3.13 and later need 3.11). Pull requests to `main` are
 tested on 3.11 to 3.13 with the full
-suite; pull requests to `develop` only on 3.13, with the fast suite (coverage,
-on Ubuntu, also runs the fast suite there). Tests will
+suite; pull requests to `develop` only on 3.13, with the fast suite less the
+extended tests (coverage, on Ubuntu, runs the same tests there). Tests will
 catch most of the version specific behaviour, but please keep it in mind.
 
 ---

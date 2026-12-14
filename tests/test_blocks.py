@@ -511,6 +511,7 @@ def test_fuzzify_with_trainable_centers():
         )
 
 
+@pytest.mark.extended
 def test_fuzzify_on_moving_centers_matches_fixed_centers():
     # Untrained, centers in a Parameter give what the same numbers give (uneven
     # ones too, on a time window and a dynamic sequence), and so do a lone
@@ -1165,6 +1166,7 @@ def test_a_parameter_read_by_rectangles_trains_where_it_is_read_elsewhere():
     np.testing.assert_allclose(radius, [1.0], atol=0.01)
 
 
+@pytest.mark.extended
 def test_membership_widths_of_zero_or_below_give_no_nan():
     # A width at zero or below is held at 1e-7: its set collapses, and
     # neither the memberships nor the gradients become NaN. So do centers
@@ -1380,6 +1382,7 @@ def _two_fuzzy_inputs(prefix):
     return x, j, k, activation_j, activation_k, data
 
 
+@pytest.mark.extended
 def test_local_model_multiplies_fuzzifications_row_major():
     # ------- Two fuzzifications with 4 and 5 centers give 20 cells -------
     x, j, k, activation_j, activation_k, data = _two_fuzzy_inputs("product")
@@ -1414,6 +1417,7 @@ def test_local_model_multiplies_fuzzifications_row_major():
     )
 
 
+@pytest.mark.extended
 def test_local_model_per_cell_once_and_vectorized_paths_agree():
     # ------- Per-cell factories and one vectorized call: one model -------
     x, j, k, activation_j, activation_k, data = _two_fuzzy_inputs("paths")
@@ -1990,6 +1994,7 @@ def test_equation_learner_rejects_invalid_calls():
         EquationLearner(["sin"])(Input("invalid_eql_m", dim=(2, 2), tw=1))
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize(
     "name, function",
     [

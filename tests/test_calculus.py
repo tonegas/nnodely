@@ -27,6 +27,7 @@ from nnodely.core.export import _traces_backward_pass
 from nnodely import TimeRange, TimeSelect
 
 
+@pytest.mark.extended
 def test_derivate_wrt_input_and_time():
     x = Input("x", dim=1, tw=1)
     y = Input("y", dim=1, tw=1)
@@ -821,6 +822,7 @@ def test_derivative_save_load_round_trip(tmp_path):
         np.testing.assert_allclose(to_numpy(result[name]), value, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.extended
 def test_derivative_export_keras_round_trip(tmp_path):
     _, _, model = _build_mixed_derivative_model("derivative_keras_model")
     model.build()

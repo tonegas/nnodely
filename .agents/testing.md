@@ -4,6 +4,7 @@
 
 ```bash
 uv run pytest tests -m "not slow"                       # fast suite
+uv run pytest tests -m "not slow and not extended"      # as pull requests to develop
 uv run pytest tests/test_layers.py -k atan2              # one area
 uv run pytest tests                                      # everything
 KERAS_BACKEND=jax uv run pytest tests -m "not slow"      # another backend
@@ -29,6 +30,11 @@ keeps the torch backend on the CPU.
 - **Files go in `tmp_path`**, never in the working directory.
 - **Mark slow tests**: a test that takes 1 s or more gets
   `@pytest.mark.slow`. Check with `--durations=10`.
+- **Mark extended tests**: a test of 0.1 s or more whose branches other fast
+  tests also cover gets `@pytest.mark.extended`, skipped on pull requests to
+  `develop`. Check with `--cov-branch --cov-context=test` on every backend.
+  Never mark a test that checks code outside nnodely, such as an ONNX export:
+  coverage does not see that code.
 - **Backend limits are skips, not deletions**: use a `skipif` marker like
   the one of `test_train_with_loop_under_xla` in `tests/test_train.py`, with
   a reason that says why the backend cannot do it.
@@ -46,8 +52,8 @@ keeps the torch backend on the CPU.
 
 | Pull request to | Runs |
 | --- | --- |
-| `develop` | fast suite, Python 3.13, 3 OSes x 3 backends; ruff, pyright |
+| `develop` | fast suite less the extended tests, Python 3.13, 3 OSes x 3 backends; ruff, pyright |
 | `main` | full suite, Python 3.10-3.13, 3 OSes x 3 backends; ruff, pyright |
 
-Both also run coverage on Ubuntu, one job per backend: the fast suite for
-`develop`, the full suite for `main`.
+Both also run coverage on Ubuntu, one job per backend: the same tests as the
+other jobs.
