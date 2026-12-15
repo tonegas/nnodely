@@ -2690,9 +2690,12 @@ class Modely:
             validation_data = val_x if val_mask is None else (val_x, val_mask)
 
         # Keras types jit_compile as a str, but takes True and False as well.
+        # Without run_eagerly, TensorFlow traces the step into a graph even
+        # when jit_compile is False.
         self._keras_model.compile(
             optimizer=resolved_optimizer,
             jit_compile=jit_compile,  # pyright: ignore[reportArgumentType]
+            run_eagerly=jit_compile is False,
         )
         history = self._keras_model.fit(
             x=x_data,

@@ -1180,6 +1180,21 @@ def test_train_compiled_or_not_gives_the_same_losses():
     np.testing.assert_allclose(losses[True], losses[False], rtol=1e-5)
 
 
+def test_train_without_jit_compile_runs_op_by_op():
+    # Without run_eagerly, Keras traces the step of TensorFlow into a graph
+    # whatever jit_compile says.
+    x, y = Input("eager_x", tw=1), Input("eager_y", tw=1)
+    out = Output("eager_out", Linear(features=1, bias=False)(x))
+    model = Modely("eager_model", inputs=[x], outputs=[out])
+    model.minimize("eager_fit", out, y)
+    model.build()
+    data = DataLoader(model, source={"eager_x": [1.0, 2.0], "eager_y": [2.0, 4.0]})
+    for jit_compile, eager in (("auto", False), (True, False), (False, True)):
+        model.train(data, epochs=1, verbose=False, jit_compile=jit_compile)
+        assert model._keras_model is not None
+        assert model._keras_model.run_eagerly is eager
+
+
 def test_masked_loss_ignores_padded_target_steps():
     loss = MaskedLoss(_resolve_loss("mse"))
     y_true = np.array([[1.0, 2.0, np.nan, np.nan]], dtype=np.float32)
