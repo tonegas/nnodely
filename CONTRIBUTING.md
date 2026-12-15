@@ -10,7 +10,7 @@ If you use an AI coding assistant (Claude Code, Cursor, Copilot, Codex, ...),
 point it to [`AGENTS.md`](AGENTS.md) and the [`.agents/`](.agents/) folder.
 They hold the rules an agent must follow to write features, tests and
 documentation for nnodely. To *use* the library rather than change it, see
-[`NNODELY_AI_GUIDE.md`](NNODELY_AI_GUIDE.md).
+[`NNODELY_AI_GUIDE.md`](src/nnodely/NNODELY_AI_GUIDE.md).
 
 ## Setup
 
