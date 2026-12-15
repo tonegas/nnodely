@@ -4,19 +4,36 @@ All notable changes to nnodely are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.0]
 
 ### Changed
 
-- `NNODELY_AI_GUIDE.md`, the reference for AI coding assistants, moved from
-  the root of the repository into the package, `src/nnodely/`: it is
+- **`NNODELY_AI_GUIDE.md`**, the reference for AI coding assistants, moved
+  from the root of the repository into the package, `src/nnodely/`: it is
   installed with nnodely, next to its code. The README shows how to find it.
+- **`Modely.jit_compile`**, a property, sets how both `train()` and a call
+  on NumPy arrays run, so the two always run the same way. It replaces the
+  `jit_compile` argument of `train()`: write `model.jit_compile = False`
+  before `model.train(data)`. `"auto"`, the default, compiles as Keras
+  decides; `True` compiles with XLA (`torch.compile` on PyTorch); `False`
+  runs op by op on every backend, TensorFlow included, where
+  `train(jit_compile=False)` still traced a graph. The value is not saved.
+- **A call on NumPy arrays runs compiled**, and returns NumPy arrays, no
+  longer tensors. A model of many small operations runs many times faster:
+  the forward dynamics of a 7-joint arm goes from 35 ms to 0.4 ms a call on
+  TensorFlow, from 13 ms to 0.07 ms on JAX. The first call of each shape of
+  the data traces the model. A call on tensors of the backend still runs op
+  by op and returns tensors, with their gradient; with `jit_compile` `True`
+  it raises.
+- **Arrays laid out exactly as their Input**: a call refuses an array with
+  an axis too few or too many, such as one sample without its batch axis,
+  and a value with no shape, such as a list, with a `ValueError` that shows
+  the layout. Keras used to add or drop an axis of size 1, and read one
+  sample as a batch without a word.
 
 ### Fixed
 
-- `train(jit_compile=False)` runs the training step op by op on TensorFlow
-  too, as documented: it was traced into a graph without XLA.
-- An `EquationLearner` with a lambda among its functions trains on
+- **`EquationLearner`** with a lambda among its functions trains on
   TensorFlow: the label of the lambda named its layers with `<lambda>`, which
   a TensorFlow graph refuses. They are now named with `lambda`.
 

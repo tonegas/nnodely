@@ -338,7 +338,7 @@ def test_a_gradient_in_a_block_called_twice_in_a_model_loop_reads_its_state():
         .loop()
         .build()
     )
-    result = loop({"gm_a": np.ones((1, 3, 1)), "gm_b": np.full((1, 3, 1), 2.0)})
+    result = loop({"gm_a": np.ones((1, 3, 1, 1)), "gm_b": np.full((1, 3, 1, 1), 2.0)})
     np.testing.assert_allclose(to_numpy(result["gm_da"]).ravel(), [0.0, 2.0, 4.0])
     np.testing.assert_allclose(to_numpy(result["gm_db"]).ravel(), [0.0, 4.0, 8.0])
 

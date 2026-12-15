@@ -280,8 +280,7 @@ Step 5: validation and inference
 :meth:`~nnodely.Modely.validate` prints the loss together with RMSE, FIT, R²
 and other indicators. Calling the model on a dictionary of arrays runs it.
 The arrays have a batch axis first, and the result maps every output name to
-a tensor of the backend: ``keras.ops.convert_to_numpy`` makes it a NumPy
-array.
+a NumPy array.
 
 .. code-block:: python
 
@@ -289,10 +288,8 @@ array.
 
 .. code-block:: python
 
-   import keras
-
    prediction = model(train_data.get_samples(1))
-   estimate = keras.ops.convert_to_numpy(prediction["x_next_est"])
+   estimate = prediction["x_next_est"]
    print(estimate.shape)   # (batch, T, D)
 
 .. code-block:: text

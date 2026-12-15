@@ -1136,9 +1136,8 @@ def test_train_with_loop_under_xla():
 
     values = np.linspace(0.0, 1.0, 20)
     data = DataLoader(model, source={"x": values, "target": 2.0 * values})
-    history = model.train(
-        train_data=data, epochs=5, batch_size=4, lr=0.01, jit_compile=True
-    )
+    model.jit_compile = True
+    history = model.train(train_data=data, epochs=5, batch_size=4, lr=0.01)
 
     assert model._keras_model is not None
     assert model._keras_model.jit_compile
@@ -1163,6 +1162,7 @@ def test_train_compiled_or_not_gives_the_same_losses():
     losses = {}
     for jit_compile in (True, False):
         model.build(keep_weights=False)
+        model.jit_compile = jit_compile
         result = model.train(
             data,
             epochs=3,
@@ -1171,7 +1171,6 @@ def test_train_compiled_or_not_gives_the_same_losses():
             lr=0.01,
             shuffle=False,
             verbose=False,
-            jit_compile=jit_compile,
         )
         assert model._keras_model is not None
         assert model._keras_model.jit_compile is jit_compile
@@ -1190,7 +1189,8 @@ def test_train_without_jit_compile_runs_op_by_op():
     model.build()
     data = DataLoader(model, source={"eager_x": [1.0, 2.0], "eager_y": [2.0, 4.0]})
     for jit_compile, eager in (("auto", False), (True, False), (False, True)):
-        model.train(data, epochs=1, verbose=False, jit_compile=jit_compile)
+        model.jit_compile = jit_compile
+        model.train(data, epochs=1, verbose=False)
         assert model._keras_model is not None
         assert model._keras_model.run_eagerly is eager
 
@@ -1373,7 +1373,6 @@ def test_train_refuses_arguments_it_cannot_use():
         ({"batch_size": 0}, ValueError, "batch_size is a positive integer"),
         ({"lr": -1.0}, ValueError, "lr is a non-negative number"),
         ({"shuffle": "no"}, TypeError, "shuffle is True or False"),
-        ({"jit_compile": "yes"}, ValueError, "jit_compile is 'auto', True or False"),
         ({"optimizer_kwargs": {"learning_rate": 0.5}}, ValueError, "lr argument"),
     ]
     for kwargs, error, message in cases:

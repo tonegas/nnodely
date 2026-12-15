@@ -93,6 +93,152 @@ def test_inference_accepts_a_backend_tensor():
 
 
 # ---------------------------------------------------------------------------
+# jit_compile: a call on NumPy arrays runs as training runs, tensors op by op
+# ---------------------------------------------------------------------------
+
+
+def _doubler(name):
+    x = Input(f"{name}_x", tw=2)
+    return Modely(name, inputs=[x], outputs=[Output(f"{name}_y", 2.0 * x)]).build()
+
+
+def _gradient_through(model, key, out, value):
+    """d sum(out) / d value, taken through a call of the model by the
+    backend's own autodiff."""
+    backend = keras.backend.backend()
+    if backend == "tensorflow":
+        import tensorflow as tf
+
+        tensor = tf.constant(value)
+        with tf.GradientTape() as tape:
+            tape.watch(tensor)
+            total = tf.reduce_sum(model({key: tensor})[out])
+        return tape.gradient(total, tensor).numpy()  # type: ignore[union-attr]
+    if backend == "torch":
+        import torch
+
+        tensor = torch.tensor(value, requires_grad=True)
+        torch.sum(model({key: tensor})[out]).backward()
+        return tensor.grad.numpy()  # type: ignore[union-attr]
+    import jax
+    import jax.numpy as jnp
+
+    return np.asarray(
+        jax.grad(lambda v: jnp.sum(model({key: v})[out]))(jnp.asarray(value))
+    )
+
+
+@pytest.mark.parametrize("jit_compile", ["auto", False])
+def test_a_call_on_numpy_arrays_returns_numpy_arrays(jit_compile):
+    model = _doubler("numpy_call")
+    model.jit_compile = jit_compile
+    for batch in (1, 3, 1):
+        data = np.arange(2.0 * batch).reshape(batch, 2, 1)  # float64
+        result = model({"numpy_call_x": data})
+        assert isinstance(result["numpy_call_y"], np.ndarray)
+        assert result["numpy_call_y"].dtype == np.float32
+        np.testing.assert_allclose(result["numpy_call_y"], 2.0 * data)
+
+
+def test_jit_compile_sets_the_keras_model_as_train_compiles_it():
+    # False runs op by op on TensorFlow only with run_eagerly. A build keeps
+    # the value, and gives it to its new Keras model.
+    model = _doubler("jit_set")
+    assert model.jit_compile == "auto"
+    for value, jit, eager in ((False, False, True), (True, True, False)):
+        model.jit_compile = value
+        model.build()
+        keras_model = model._keras_inference_model
+        assert keras_model is not None
+        assert (keras_model.jit_compile, keras_model.run_eagerly) == (jit, eager)
+
+
+@pytest.mark.slow
+def test_a_call_with_jit_compile_true_returns_numpy_arrays():
+    # torch.compile takes seconds on its first call.
+    model = _doubler("xla_call")
+    data = np.arange(6.0).reshape(3, 2, 1)
+    model.jit_compile = True
+    result = model({"xla_call_x": data})
+    assert isinstance(result["xla_call_y"], np.ndarray)
+    np.testing.assert_allclose(result["xla_call_y"], 2.0 * data)
+    # Back to the mode "auto" picks, and the same values.
+    model.jit_compile = "auto"
+    np.testing.assert_allclose(model({"xla_call_x": data})["xla_call_y"], 2.0 * data)
+
+
+@pytest.mark.parametrize("jit_compile", ["auto", False])
+def test_a_call_on_a_tensor_returns_tensors_and_keeps_the_gradient(jit_compile):
+    model = _doubler("tensor_call")
+    model.jit_compile = jit_compile
+    value = np.ones((1, 2, 1), np.float32)
+    result = model({"tensor_call_x": keras.ops.convert_to_tensor(value)})
+    assert keras.ops.is_tensor(result["tensor_call_y"])
+    gradient = _gradient_through(model, "tensor_call_x", "tensor_call_y", value)
+    np.testing.assert_allclose(gradient, np.full((1, 2, 1), 2.0))
+
+
+def test_a_compiled_call_refuses_a_tensor():
+    model = _doubler("refused_tensor")
+    model.jit_compile = True
+    tensor = keras.ops.convert_to_tensor(np.ones((1, 2, 1), np.float32))
+    with pytest.raises(ValueError, match="model.jit_compile = False"):
+        model({"refused_tensor_x": tensor})
+
+
+def test_a_compiled_call_reads_the_weights_as_they_are_now():
+    x = Input("current_x", tw=1)
+    k = Parameter("current_k", value=[[1.0]])
+    gain = Fir(kernel=k, bias=False)(x)
+    model = Modely("current", inputs=[x], outputs=[Output("current_g", gain)]).build()
+    one = {"current_x": np.ones((1, 1, 1), np.float32)}
+    np.testing.assert_allclose(model(one)["current_g"], [[[1.0]]])
+    k.param.assign([[5.0]])  # type: ignore[union-attr]
+    np.testing.assert_allclose(model(one)["current_g"], [[[5.0]]])
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        (2, 1),  # one sample without its batch axis
+        (3, 2),  # the dim axis left out
+        (3, 2, 1, 1),  # an axis too many
+        (3, 1, 1),  # another window
+        (3, 2, 2),  # another dim
+    ],
+)
+def test_an_array_not_laid_out_as_the_input_is_refused(shape):
+    model = _doubler("layout")
+    with pytest.raises(ValueError, match=r"\(batch, 2, 1\).*value\[None\]"):
+        model({"layout_x": np.ones(shape)})
+    with pytest.raises(ValueError, match=r"\(batch, 2, 1\)"):
+        model({"layout_x": keras.ops.ones(shape)})
+
+
+def test_a_dynamic_sequence_takes_any_length():
+    x = Input("dynamic_x", tw=1, seq=-1)
+    model = Modely("dynamic", inputs=[x], outputs=[Output("dynamic_y", 2.0 * x)])
+    model.build()
+    for length in (3, 5):
+        data = np.ones((2, length, 1, 1))
+        np.testing.assert_allclose(model({"dynamic_x": data})["dynamic_y"], 2.0 * data)
+
+
+def test_a_value_that_is_no_array_is_refused():
+    model = _doubler("listed")
+    with pytest.raises(ValueError, match="'listed_x'.*got list"):
+        model({"listed_x": [[[1.0], [2.0]]]})
+
+
+@pytest.mark.parametrize("jit_compile", ["yes", 1, None])
+def test_an_unknown_jit_compile_is_refused(jit_compile):
+    model = _doubler("unknown_jit")
+    with pytest.raises(ValueError, match="jit_compile is 'auto', True or False"):
+        model.jit_compile = jit_compile
+    assert model.jit_compile == "auto"
+
+
+# ---------------------------------------------------------------------------
 # Inference runs the model as declared, without its minimizers
 # ---------------------------------------------------------------------------
 
