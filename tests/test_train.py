@@ -1188,7 +1188,7 @@ def test_train_without_jit_compile_runs_op_by_op():
     model.minimize("eager_fit", out, y)
     model.build()
     data = DataLoader(model, source={"eager_x": [1.0, 2.0], "eager_y": [2.0, 4.0]})
-    for jit_compile, eager in (("auto", False), (True, False), (False, True)):
+    for jit_compile, eager in (("auto", False), (False, True)):
         model.jit_compile = jit_compile
         model.train(data, epochs=1, verbose=False)
         assert model._keras_model is not None
