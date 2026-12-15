@@ -4,6 +4,16 @@ All notable changes to nnodely are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `train(jit_compile=False)` runs the training step op by op on TensorFlow
+  too, as documented: it was traced into a graph without XLA.
+- An `EquationLearner` with a lambda among its functions trains on
+  TensorFlow: the label of the lambda named its layers with `<lambda>`, which
+  a TensorFlow graph refuses. They are now named with `lambda`.
+
 ## [2.0.0]
 
 nnodely 2.0 is a rewrite of the library on **Keras 3**. The same model runs on

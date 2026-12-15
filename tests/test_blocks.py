@@ -1,3 +1,4 @@
+import re
 from nnodely import (
     Input,
     Output,
@@ -1907,6 +1908,17 @@ def test_equation_learner_composes_symbolic_functions_and_multiple_inputs():
     assert equation._model is not None
     internal_types = {type(node).__name__ for node in equation._model._order}
     assert {"Linear", "Select", "Multiply", "Sin", "Concatenate"} <= internal_types
+
+
+def test_equation_learner_names_a_lambda_as_tensorflow_graphs_accept():
+    # TensorFlow refuses "<lambda>" as the name of a layer in a graph, as
+    # training runs it.
+    equation = EquationLearner(functions=[lambda a: a * a], name="squares")
+    equation(Input("squares_x", tw=1))
+    assert equation._model is not None
+    names = [node.name for node in equation._model._order]
+    assert "squares_lambda_arg0" in names
+    assert all(re.fullmatch(r"[A-Za-z0-9_.\\/>-]*", name) for name in names)
 
 
 def test_equation_learner_supports_layer_classes_and_basis_output():
