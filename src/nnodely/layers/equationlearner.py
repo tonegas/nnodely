@@ -597,13 +597,16 @@ class EquationLearner:
         terms = []
         argument_index = 0
         for function_index, spec in enumerate(self._function_specs):
+            # The label names layers: a TensorFlow graph refuses the <> of
+            # "<lambda>".
+            label = re.sub(r"[^0-9a-z_]", "", spec.label)
             arguments = []
             for local_index in range(spec.arity):
                 arguments.append(
                     Select(
                         idx=argument_index,
                         axis=0,
-                        name=f"{call_name}_{spec.label}_arg{local_index}",
+                        name=f"{call_name}_{label}_arg{local_index}",
                     )([projected])
                 )
                 argument_index += 1
@@ -611,7 +614,7 @@ class EquationLearner:
                 _apply_function(
                     spec,
                     arguments,
-                    name=f"{call_name}_{spec.label}_{function_index}",
+                    name=f"{call_name}_{label}_{function_index}",
                 )
             )
 

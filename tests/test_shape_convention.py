@@ -160,7 +160,7 @@ def test_division_and_power_keep_the_samples_apart():
     ).build()
 
     a_values = np.arange(1, 1 + BATCH * 4, dtype=np.float32).reshape(BATCH, 4, 1, 1)
-    b_values = np.array([1.0, 2.0, 4.0], dtype=np.float32).reshape(BATCH, 1)
+    b_values = np.array([1.0, 2.0, 4.0], dtype=np.float32).reshape(BATCH, 1, 1)
     result = model({"apart_a": a_values, "apart_b": b_values})
 
     divisor = b_values.reshape(BATCH, 1, 1, 1)  # one per sample, along its sequence

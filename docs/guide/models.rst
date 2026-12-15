@@ -222,8 +222,14 @@ an input has the shape its ``shape`` reports, **with a batch axis first**:
 
    (1, 1, 1)
 
-The result maps every output name to a tensor of the active backend.
-``keras.ops.convert_to_numpy`` makes it a NumPy array.
+The result maps every output name to a NumPy array. Called on tensors of
+the backend, the model returns tensors, whose gradient reaches the inputs.
+
+A call on NumPy arrays runs as :meth:`~nnodely.Modely.train` runs: compiled
+as Keras decides, by default. The first call of each shape of the data traces
+the model, and the next calls of that shape run fast. ``vehicle.jit_compile =
+False`` runs training and calls op by op, ``True`` compiles them with XLA: see
+:attr:`~nnodely.Modely.jit_compile`.
 
 Other forms of the call:
 
@@ -238,10 +244,10 @@ marks them ``required`` in its ``flags`` column.
 
 .. warning::
 
-   An array without the batch axis is not refused when its shape can be
-   read as a batch: a window of 10 samples, ``(10, 1)``, is read as 10
-   samples of one value. The sample ``loader[0]`` of a DataLoader has no
-   batch axis: call the model on ``loader.get_samples(1)``, or add the axis,
+   Every array is laid out exactly as its input, the batch axis first. An
+   array with an axis too few or too many raises ``ValueError``. The sample
+   ``loader[0]`` of a DataLoader has no batch axis: call the model on
+   ``loader.get_samples(1)``, or add the axis,
    ``{k: v[None] for k, v in loader[0].items()}``.
 
 Step 7: weights
@@ -344,10 +350,10 @@ Common errors
    * - ``Model 'm' declares the Inputs ['x'] among its inputs, which its outputs do not read``
      - A declared Input no output reads, such as a target.
      - Remove it from ``inputs=[...]``: a target is found from the objective.
-   * - ``expected shape=(None, 1, 1), found shape=(1, 3)``
+   * - ``Model 'm': input 'x' takes shape (batch, 1, 1), got (1, 3)``
      - An array without the shape the input declares.
      - Give every array the shape ``(batch, *seq, tw, *dim)`` of its input.
-   * - A result with a wrong batch size, and no error
+   * - ``... got (10, 1). For one sample, add the batch axis: value[None]``
      - An array without the batch axis, such as ``loader[0]``.
      - Use ``loader.get_samples(1)``, or add the axis with ``v[None]``.
    * - ``Model m is not built``
