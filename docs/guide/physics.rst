@@ -6,7 +6,7 @@ respect to an input or to time, integrate a rate, solve a differential
 equation by a Runge-Kutta method, and impose a physical law as a training objective.
 
 **Prerequisites:** :doc:`models`, :doc:`training`; :doc:`recurrent` for the
-step-by-step layers.
+step-by-step layers and the ``Loop``.
 
 **Tutorial:** :doc:`../tutorial/11_calculus`.
 
@@ -24,7 +24,7 @@ like any other. The time step ``dt`` is a number; ``IntegrateStep`` and
    import numpy as np
    from nnodely import (
        DataLoader, Derivative, DerivativeStep, Gradient, Input, Integrate, IntegrateStep,
-       IntegrationMethod, Linear, Modely, Output, Parameter, Sin, Tanh, set_seed,
+       IntegrationMethod, Linear, Loop, Modely, Output, Parameter, Sin, Tanh, set_seed,
    )
 
    set_seed(0)
@@ -287,6 +287,112 @@ and a model of one step refuses ``substeps`` as it refuses several stages.
 The cost is the number of stages times the substeps: a step of
 ``RUNGE_KUTTA_4`` evaluates the model four times, and keeps four times the
 values for the gradient.
+
+Step 6: computing after the integration, and a digital controller
+-----------------------------------------------------------------
+
+Inside a model integrated by several stages, the rates read the states, the
+values at the start of the step, and the result of an ``Integrate`` is an
+output only. To compute with the integrated values, integrate in a model of
+its own, the plant, and use it in the model that computes with them. Here a
+mass, :math:`\ddot p = u`, integrated by Runge-Kutta 4:
+
+.. code-block:: python
+
+   u, p, v = Input("u", tw=1), Input("p", tw=1), Input("v", tw=1)
+   rk4 = IntegrationMethod.RUNGE_KUTTA_4
+   plant = Modely(
+       "plant",
+       inputs=[u, p, v],
+       outputs=[
+           Output("p_next", Integrate(dt=0.1, method=rk4, state=p)(v)),
+           Output("v_next", Integrate(dt=0.1, method=rk4, state=v)(u)),
+       ],
+   )
+
+**Computing after the integration.** Roll the plant out, and call the rolled
+model as a block: its outputs are the trajectories, which any stream reads.
+Here the kinetic energy of the mass, pushed from rest by :math:`u = 1`:
+
+.. code-block:: python
+
+   simulation = plant.loop(seq=50)
+   push = Input("push", seq=50, tw=1)
+   p_start, v_start = Input("p_start", seq=50, tw=1), Input("v_start", seq=50, tw=1)
+   p_trajectory, v_trajectory = simulation([push, p_start, v_start])
+   energy = Modely(
+       "energy",
+       inputs=[push, p_start, v_start],
+       outputs=[Output("energy", 0.5 * v_trajectory * v_trajectory)],
+   ).build()
+
+   steps = np.zeros((1, 50, 1, 1))
+   result = energy({"push": steps + 1.0, "p_start": steps, "v_start": steps})
+   print(keras.ops.convert_to_numpy(result["energy"]).ravel()[[9, 49]].round(3))
+
+.. code-block:: text
+   :class: output
+
+   [ 0.5 12.5]
+
+At :math:`t = 1` and :math:`t = 5` the velocity is 1 and 5. The states of
+the plant start from the first step of ``p_start`` and ``v_start``; a hidden
+state of the plant would start from its ``init``, and works the same.
+
+**A digital controller.** When a value computed from the end of the step goes
+back into the plant at the next step, the model that computes it is rolled
+out step by step too. A :class:`~nnodely.Loop` of one step rolls the plant
+inside it. Here a controller with an integral action drives the mass to a
+reference:
+
+.. code-block:: python
+
+   reference = Input("reference", tw=1)
+   position, velocity = Input("position", tw=1), Input("velocity", tw=1)
+   error_sum = Input("error_sum", tw=1)
+   command = 4.0 * (reference - position) - 3.0 * velocity + 2.0 * error_sum
+   step = Loop(f=plant, init={p: position, v: velocity}, seq=1, collect=False)({u: command})
+   p_end, v_end = step["p_next"], step["v_next"]
+   position.feedback(p_end)
+   velocity.feedback(v_end)
+   sum_next = error_sum.feedback(
+       error_sum + 0.1 * (reference - p_end), init=0.0, hidden=True
+   )
+   controlled = Modely(
+       "controlled",
+       inputs=[reference, position, velocity],
+       outputs=[Output("position", p_end), Output("error_sum", sum_next)],
+   ).loop()
+   controlled.build()
+
+   steps = np.zeros((1, 100, 1, 1))
+   result = controlled({"reference": steps + 1.0, "position": steps, "velocity": steps})
+   print(keras.ops.convert_to_numpy(result["position"]).ravel()[[9, 49, 99]].round(3))
+
+.. code-block:: text
+   :class: output
+
+   [0.868 1.015 1.   ]
+
+The ``Loop`` runs the stages on the plant alone. The model around it
+integrates nothing by stages: ``controlled.loop()`` evaluates it once a step,
+and it reads ``p_end``, the value at the end of the step, as any other
+stream.
+
+- **What the plant reads is held through the stages.** ``command`` is
+  computed once, at the start of the step, from the states of that instant:
+  a digital controller, sampled and held. Written in the rate of ``plant``,
+  it would be computed again at every stage: a continuous controller.
+- **The states of the plant are declared.** The ``Loop`` runs one step at
+  every call, and starts each state from ``init``: the states of the outer
+  model, ``position`` and ``velocity``, which keep them from one step to the
+  next. A state the plant keeps hidden (``hidden=True``, or the past a
+  ``Derivative`` or a ``Buffer`` keeps) would start again from its own
+  ``init`` at every step: keep it in the outer model, and pass it in.
+- **The model trains, saves and exports** like any other, with the gradient
+  through the stages. Its cost is the same as one model on TensorFlow and
+  JAX, which compile away what the stages do not use, and lower on PyTorch,
+  which runs the stages on the plant alone.
 
 Common errors
 -------------

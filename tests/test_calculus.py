@@ -1890,6 +1890,62 @@ def test_substeps_are_refused_where_a_step_is_not_integrated_in_parts():
         mixed.loop()
 
 
+def test_a_loop_of_one_step_gives_the_value_at_the_end_of_the_step_to_any_stream():
+    # The plant integrates by Runge-Kutta 4 in a model of its own; the outer
+    # model reads its values at the end of the step, and holds the command.
+    dt, steps, gain = 0.5, 6, 2.0
+    u, p, v = Input("end_u", tw=1), Input("end_p", tw=1), Input("end_v", tw=1)
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    plant = Modely(
+        "end_plant",
+        inputs=[u, p, v],
+        outputs=[
+            Output("end_p_next", Integrate(dt=dt, method=rk4, state=p)(v)),
+            Output("end_v_next", Integrate(dt=dt, method=rk4, state=v)(u)),
+        ],
+    )
+    position, velocity = Input("end_pos", tw=1), Input("end_vel", tw=1)
+    total = Input("end_total", tw=1)
+    step = Loop(f=plant, init={p: position, v: velocity}, seq=1, collect=False)(
+        {u: -gain * position}
+    )
+    p_end = step["end_p_next"]
+    position.feedback(p_end)
+    velocity.feedback(step["end_v_next"])
+    total_next = total.feedback(total + p_end, init=0.0, hidden=True)
+    model = (
+        Modely(
+            "end_outer",
+            inputs=[position, velocity],
+            outputs=[
+                Output("end_twice", 2.0 * p_end),
+                Output("end_sum", total_next),
+            ],
+        )
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, steps, 1, 1), np.float32)
+    start[:, 0] = 1.0
+    result = model({"end_pos": start, "end_vel": np.zeros_like(start)})
+
+    # The command is constant over the step, so Runge-Kutta 4 is exact.
+    expected, position_value, velocity_value = [], 1.0, 0.0
+    for _ in range(steps):
+        command = -gain * position_value
+        position_value, velocity_value = (
+            position_value + velocity_value * dt + command * dt**2 / 2,
+            velocity_value + command * dt,
+        )
+        expected.append(position_value)
+    np.testing.assert_allclose(
+        to_numpy(result["end_twice"]).ravel(), 2.0 * np.array(expected), rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        to_numpy(result["end_sum"]).ravel(), np.cumsum(expected), rtol=1e-5
+    )
+
+
 def test_an_euler_state_keeps_a_window_of_its_past():
     # x' = -x(t - 2 dt) + u: the rate reads the oldest sample of the window,
     # which Euler evaluates once per step, so no stage falls between samples.
