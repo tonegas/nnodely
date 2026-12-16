@@ -277,8 +277,16 @@ The stages make the rules below:
 - a state with a window, ``tw`` greater than 1, is integrated by ``EULER``
   only.
 
-The cost is the number of stages: a step of ``RUNGE_KUTTA_4`` evaluates the
-model four times, and keeps four times the values for the gradient.
+``substeps=n`` integrates each step in ``n`` equal parts, each a step of the
+method, with the inputs held. A fast equation, unstable at the step of the
+data, stays stable: :math:`\dot x = -50 x` with ``dt=0.1`` grows at every step
+by ``EULER`` and by ``RUNGE_KUTTA_4``, and decays in 4 substeps. The states
+whose rates read each other have the same method and the same ``substeps``,
+and a model of one step refuses ``substeps`` as it refuses several stages.
+
+The cost is the number of stages times the substeps: a step of
+``RUNGE_KUTTA_4`` evaluates the model four times, and keeps four times the
+values for the gradient.
 
 Common errors
 -------------

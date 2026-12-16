@@ -1828,6 +1828,68 @@ def test_a_loop_integrates_its_body_by_runge_kutta_4():
     assert float(result.ravel()[0]) == pytest.approx(np.exp(-steps * dt), abs=1e-5)
 
 
+def _decay_in_substeps(method, rate, dt, steps, substeps):
+    """x' = rate * x from x(0) = 1, `steps` steps of `dt` in `substeps`."""
+    name = f"sub_{method.name}_{steps}_{substeps}"
+    x = Input(name, tw=1)
+    x_next = Integrate(dt=dt, method=method, substeps=substeps, state=x)(rate * x)
+    model = (
+        Modely(f"{name}_model", inputs=[x], outputs=[Output(f"{name}_out", x_next)])
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, steps, 1, 1), dtype=np.float32)
+    start[:, 0] = 1.0
+    return to_numpy(model({name: start})[f"{name}_out"]).ravel()
+
+
+@pytest.mark.parametrize(
+    "method", [IntegrationMethod.EULER, IntegrationMethod.RUNGE_KUTTA_4]
+)
+def test_substeps_integrate_a_step_as_that_many_shorter_steps(method):
+    in_substeps = _decay_in_substeps(method, -3.0, 0.1, 5, substeps=4)
+    shorter = _decay_in_substeps(method, -3.0, 0.025, 20, substeps=1)
+    np.testing.assert_allclose(in_substeps, shorter[3::4], rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "method", [IntegrationMethod.EULER, IntegrationMethod.RUNGE_KUTTA_4]
+)
+def test_substeps_keep_a_fast_decay_stable(method):
+    # dt * rate = -5 is outside the stability region of both methods; four
+    # substeps bring it to -1.25, inside.
+    assert abs(_decay_in_substeps(method, -50.0, 0.1, 4, substeps=1)[-1]) > 1.0
+    assert abs(_decay_in_substeps(method, -50.0, 0.1, 4, substeps=4)[-1]) < 1e-2
+
+
+def test_substeps_are_refused_where_a_step_is_not_integrated_in_parts():
+    for substeps in (0, 1.5, True):
+        with pytest.raises(ValueError, match="substeps is the number of equal parts"):
+            Integrate(dt=0.1, substeps=substeps)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="in one step per sample"):
+        IntegrateStep(dt=0.1, substeps=2)(Input("sub_window", tw=4))
+
+    x = Input("sub_one_step", tw=1)
+    x_next = Integrate(dt=0.1, substeps=2, state=x)(-1.0 * x)
+    model = Modely(
+        "sub_one_step_model", inputs=[x], outputs=[Output("x", x_next)]
+    ).build()
+    with pytest.raises(ValueError, match="or in substeps, which needs the stages"):
+        model({"sub_one_step": np.ones((1, 1, 1))})
+
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    p, v = Input("sub_mix_p", tw=1), Input("sub_mix_v", tw=1)
+    p_next = Integrate(dt=0.1, method=rk4, state=p)(v)
+    v_next = Integrate(dt=0.1, method=rk4, substeps=2, state=v)(-1.0 * p)
+    mixed = Modely(
+        "sub_mix",
+        inputs=[p, v],
+        outputs=[Output("sub_mix_p_next", p_next), Output("sub_mix_v_next", v_next)],
+    )
+    with pytest.raises(ValueError, match="'runge_kutta_4' in 2 substeps"):
+        mixed.loop()
+
+
 def test_an_euler_state_keeps_a_window_of_its_past():
     # x' = -x(t - 2 dt) + u: the rate reads the oldest sample of the window,
     # which Euler evaluates once per step, so no stage falls between samples.

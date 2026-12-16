@@ -29,7 +29,7 @@ from nnodely.core.stream import Stream, _object_repr
 from nnodely.layers.calculus import (
     IntegrationMethod,
     _check_integration,
-    _integrated_method,
+    _integrated_solver,
     _integration_step,
 )
 from nnodely.layers.input import Input
@@ -66,8 +66,9 @@ class LoopImpl(keras.layers.Layer):
     feedback state.
 
     A state integrated by a method, ``integration_methods`` naming it,
-    advances by the stages of that method: the body is evaluated again at
-    each stage after the first, see ``_integrate``.
+    advances by the stages of that method, in ``integration_substeps``
+    substeps: the body is evaluated again at each stage after the first, see
+    ``_integrate``.
     """
 
     def __init__(
@@ -88,6 +89,7 @@ class LoopImpl(keras.layers.Layer):
         primary_output_index: int = 0,
         return_all_outputs: bool = False,
         integration_methods: tuple[str | None, ...] = (),
+        integration_substeps: tuple[int | None, ...] = (),
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -114,15 +116,22 @@ class LoopImpl(keras.layers.Layer):
         self.output_indices = {
             name: index for index, name in enumerate(self.model_output_names)
         }
-        # The method of every feedback state, None for one that is not
-        # integrated. The states of one method advance together.
+        # The method and the substeps of every feedback state, None for one
+        # that is not integrated. The states of one method and substeps
+        # advance together.
         self.integration_methods = tuple(integration_methods)
-        groups: dict[str, list[int]] = {}
-        for index, method in enumerate(self.integration_methods):
+        self.integration_substeps = tuple(integration_substeps) or tuple(
+            None if method is None else 1 for method in self.integration_methods
+        )
+        groups: dict[tuple[str, int], list[int]] = {}
+        for index, (method, substeps) in enumerate(
+            zip(self.integration_methods, self.integration_substeps)
+        ):
             if method is not None:
-                groups.setdefault(method, []).append(index)
+                groups.setdefault((method, int(substeps or 1)), []).append(index)
         self._stage_groups = [
-            (IntegrationMethod(method), members) for method, members in groups.items()
+            (IntegrationMethod(method), substeps, members)
+            for (method, substeps), members in groups.items()
         ]
 
     # ------------------------------------------------------------------
@@ -364,12 +373,12 @@ class LoopImpl(keras.layers.Layer):
 
     def _integrate(self, outputs, states, evaluate):
         """``outputs``, the body evaluated at the start of the step, with
-        every integrated state advanced by the stages of its method instead:
-        ``evaluate(states)`` evaluates the body again, at every stage after
-        the first. The other states keep their value at the start of the step
-        meanwhile."""
+        every integrated state advanced by the stages of its method instead,
+        in every substep: ``evaluate(states)`` evaluates the body again, at
+        every stage after the first. The other states keep their value at
+        the start of the step meanwhile."""
         outputs = list(outputs)
-        for method, members in self._stage_groups:
+        for method, substeps, members in self._stage_groups:
             slots = [
                 self.output_indices[self.feedback_output_names[index]]
                 for index in members
@@ -382,12 +391,14 @@ class LoopImpl(keras.layers.Layer):
                 updates = evaluate(staged)
                 return [updates[slot] for slot in slots]
 
-            advanced = _integration_step(
-                method,
-                [states[index] for index in members],
-                [outputs[slot] for slot in slots],
-                euler_update,
-            )
+            advanced = [states[index] for index in members]
+            first = [outputs[slot] for slot in slots]
+            for substep in range(substeps):
+                if substep:
+                    first = euler_update(advanced)
+                advanced = _integration_step(
+                    method, advanced, first, euler_update, 1.0 / substeps
+                )
             for slot, value in zip(slots, advanced):
                 outputs[slot] = value
         return tuple(outputs)
@@ -480,6 +491,7 @@ class LoopImpl(keras.layers.Layer):
                 "primary_output_index": self.primary_output_index,
                 "return_all_outputs": self.return_all_outputs,
                 "integration_methods": self.integration_methods,
+                "integration_substeps": self.integration_substeps,
             }
         )
         return config
@@ -1253,8 +1265,8 @@ class Loop(Layer):
             }.values()
         )
         self._feedback_shift_axes = self._resolve_feedback(step.pairs)
-        self._integration_methods = [
-            _integrated_method(node, _update_of(node, output))
+        self._integration_solvers = [
+            _integrated_solver(node, _update_of(node, output))
             for node, output in step.pairs
         ]
         self._length = None if seq is None else int(seq)
@@ -1766,8 +1778,12 @@ class Loop(Layer):
             primary_output_index=model._outputs.index(self._returns[0]),
             return_all_outputs=self._return_all_outputs,
             integration_methods=tuple(
-                None if method is None else method.value
-                for method in self._integration_methods
+                None if solver is None else solver[0].value
+                for solver in self._integration_solvers
+            ),
+            integration_substeps=tuple(
+                None if solver is None else solver[1]
+                for solver in self._integration_solvers
             ),
             name=self.name,
         )

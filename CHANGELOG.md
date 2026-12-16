@@ -52,6 +52,9 @@ All notable changes to nnodely are recorded here. The format follows
   of several stages that reads a state of another method; a `dt` computed
   from an integrated state. A model of one step, not rolled out, refuses a
   method of several stages.
+- **`Integrate(substeps=n)`** and `IntegrateStep(substeps=n)` integrate each
+  step of a state in `n` equal parts, each a step of the method of `dt / n`,
+  with the inputs held: a fast equation stays stable at the step of the data.
 - **The save format is version 20.** It reads versions 18, 19 and 20.
 
 ### Removed

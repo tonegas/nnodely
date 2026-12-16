@@ -1005,8 +1005,8 @@ def _runge_kutta_rollout_model():
     damping = Constant("rk_rollout_c", value=[0.3])
     method = IntegrationMethod.RUNGE_KUTTA_4
 
-    p_next = Integrate(dt=0.1, method=method, state=position)(velocity)
-    v_next = Integrate(dt=0.1, method=method, state=velocity)(
+    p_next = Integrate(dt=0.1, method=method, substeps=2, state=position)(velocity)
+    v_next = Integrate(dt=0.1, method=method, substeps=2, state=velocity)(
         -1.0 * stiffness * position - damping * velocity
     )
     return (

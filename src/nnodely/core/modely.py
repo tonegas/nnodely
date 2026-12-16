@@ -49,7 +49,7 @@ from nnodely.core.dataloader import DataLoader
 import numpy as np
 
 from nnodely.layers.output import Output, Outputs
-from nnodely.layers.calculus import IntegrateStep, _method_of, _stages
+from nnodely.layers.calculus import IntegrateStep, _evaluations
 from nnodely.layers.input import Input, Inputs
 from nnodely.core.layer import Layer, _claim_keras_name, _refuse_uncalled
 
@@ -722,15 +722,16 @@ class Modely:
 
     def _check_one_step(self) -> None:
         """Refuse to run the model one step at a time, without a rollout,
-        while it integrates by a method of several stages: only the rollout
-        evaluates its stages."""
+        while it integrates by a method of several stages, or in substeps:
+        only the rollout evaluates its stages."""
         if self._staged:
             raise ValueError(
                 f"Model {self.name!r} integrates {self._staged} by a method of "
-                "several stages, which needs the stages of a rollout: run the "
-                "model rolled out, model.loop() or a Loop (model.loop(seq=1) "
-                "for one step from states read from the data), or integrate by "
-                "IntegrationMethod.EULER."
+                "several stages, or in substeps, which needs the stages of a "
+                "rollout: run the model rolled out, model.loop() or a Loop "
+                "(model.loop(seq=1) for one step from states read from the "
+                "data), or integrate by IntegrationMethod.EULER without "
+                "substeps."
             )
 
     def _check_block_input(self, node: Input, stream) -> None:
@@ -1347,7 +1348,7 @@ class Modely:
             {
                 node.name
                 for node in flat_order
-                if isinstance(node, IntegrateStep) and _stages(_method_of(node)) > 1
+                if isinstance(node, IntegrateStep) and _evaluations(node) > 1
             }
         )
         self._keras_model = model

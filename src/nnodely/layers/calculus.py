@@ -151,25 +151,34 @@ def _integration_step(
     start: list,
     first: list,
     euler_update: Callable[[list], list],
+    fraction: float = 1.0,
 ) -> list:
-    """The states one step after ``start`` by ``method``.
+    """The states ``fraction`` of a step after ``start`` by ``method``.
 
     ``first`` is the Euler update of every state from ``start``, the stage
     the step model was already evaluated at; ``euler_update(states)`` is the
     same from other states, evaluating the step model again. The step model
     computes ``state + dt * rate``, so the increment of a stage, ``dt``
     times its rate, is its update minus the state it starts from: the step
-    needs neither the rate nor ``dt``, which may be a stream.
+    needs neither the rate nor ``dt``, which may be a stream. A substep of
+    ``fraction * dt`` scales every increment by ``fraction``.
     """
+
+    def increment(update, state):
+        difference = update - state
+        return difference if fraction == 1.0 else fraction * difference
+
     rows, weights = _TABLEAUX[method]
-    increments = [[update - state for update, state in zip(first, start)]]
+    increments = [[increment(update, state) for update, state in zip(first, start)]]
     for row in rows:
         stage = [
             state + _weighted_sum(row, increments, index)
             for index, state in enumerate(start)
         ]
         updates = euler_update(stage)
-        increments.append([update - state for update, state in zip(updates, stage)])
+        increments.append(
+            [increment(update, state) for update, state in zip(updates, stage)]
+        )
     return [
         state + _weighted_sum(weights, increments, index)
         for index, state in enumerate(start)
@@ -210,6 +219,20 @@ def _validate_method(method, owner: str) -> IntegrationMethod:
         raise ValueError(
             f"{owner}: method must be one of {names}, got {method!r}."
         ) from None
+
+
+def _validate_substeps(substeps, owner: str) -> int:
+    """The substeps a step is integrated in, a positive integer."""
+    if (
+        isinstance(substeps, bool)
+        or not isinstance(substeps, (int, np.integer))
+        or substeps < 1
+    ):
+        raise ValueError(
+            f"{owner}: substeps is the number of equal parts a step is "
+            f"integrated in, a positive integer; got {substeps!r}."
+        )
+    return int(substeps)
 
 
 def _history_and_signal(owner: str, inputs, history: tuple[str, ...]) -> list:
@@ -353,6 +376,11 @@ class IntegrateStep(Layer):
         sample, the update of the state ``x`` the layer is called on,
         ``x.feedback(IntegrateStep(dt=dt, method=method)(x, rate))``, which a
         rollout integrates by its stages.
+    substeps : int, default 1
+        The number of equal parts a rollout integrates the step of a state
+        in, each one step of ``method`` of ``dt / substeps``. Like a method
+        of several stages, it applies to a window of one sample, the update
+        of a state.
     name : str, optional
         The name of the layer. The default is ``IntegrateStep`` followed by a
         number.
@@ -382,7 +410,9 @@ class IntegrateStep(Layer):
         be one of"), if ``dt`` is not positive ("dt must be positive"), if
         ``rate`` has no window ("acts on the window of its stream"), if a
         method of several stages is given a window of more than one sample
-        ("by the Euler rule only"), if ``init`` is not one sample of the
+        ("by the Euler rule only"), if ``substeps`` is not a positive integer
+        ("substeps is the number") or is given a window of more than one
+        sample ("in one step per sample"), if ``init`` is not one sample of the
         features and sequence of ``rate`` ("init holds the samples before
         the first"), or if a stream ``dt`` is not one sample of one feature
         ("dt is one sample").
@@ -523,8 +553,8 @@ class IntegrateStep(Layer):
 
     .. versionadded:: 2.0
     .. versionchanged:: 2.1
-       ``dt`` comes first and can be a stream. The methods of several stages
-       integrate the update of a state; ``"trapezoidal"`` and the rate before
+       ``dt`` comes first and can be a stream. The methods of several stages,
+       and ``substeps``, integrate the update of a state; ``"trapezoidal"`` and the rate before
        the window are removed.
     """
 
@@ -532,9 +562,11 @@ class IntegrateStep(Layer):
         self,
         dt: float | Stream = 1.0,
         method: IntegrationMethod | str = IntegrationMethod.EULER,
+        substeps: int = 1,
         name: str | None = None,
     ):
         self._method = _validate_method(method, "IntegrateStep")
+        self._substeps = _validate_substeps(substeps, "IntegrateStep")
         # A step given as a stream is the last predecessor of every call, and
         # None in the settings: a node the layer makes, or loads, reads it
         # there.
@@ -544,7 +576,9 @@ class IntegrateStep(Layer):
             if dt is None or self._dt_stream is not None
             else _validate_step(dt, "IntegrateStep")
         )
-        super().__init__(name=name, dt=self._dt, method=self._method.value)
+        super().__init__(
+            name=name, dt=self._dt, method=self._method.value, substeps=self._substeps
+        )
 
     # ------------------------------------------------------------------
     # Symbolic graph logic
@@ -578,6 +612,14 @@ class IntegrateStep(Layer):
                 f"samples, and {self._method.value!r} reads it inside a step. "
                 "Use IntegrationMethod.EULER, or Integrate one sample per step "
                 "of a rollout."
+            )
+        if rate.tw != 1 and self._substeps != 1:
+            raise ValueError(
+                f"{self.name}: IntegrateStep integrates a window of {rate.tw} "
+                "samples in one step per sample: the rate is known at the "
+                f"samples, and {self._substeps} substeps read it inside a step. "
+                "Leave substeps out, or Integrate one sample per step of a "
+                "rollout."
             )
         if self._dt_stream is not None:
             dt = history.pop()
@@ -675,6 +717,11 @@ class Integrate:
         model's own memory, which starts from ``init``. ``False``: the model
         that reads it declares it, and it starts from its data, or from the
         ``init`` of a Loop.
+    substeps : int, default 1
+        The number of equal parts the rollout integrates each step in, each
+        one step of ``method`` of ``dt / substeps``, with the inputs held. It
+        keeps a fast equation stable at the step of the data. Every Integrate
+        whose rate reads the state has the same ``substeps``.
     name : str, optional
         The name of the stream the layer returns. A state the layer makes is
         named after it. A second call of the same object, without ``state``,
@@ -702,10 +749,11 @@ class Integrate:
 
         * ``dt`` is not positive, or ``method`` not one of
           :class:`IntegrationMethod` ("method must be one of");
+        * ``substeps`` is not a positive integer ("substeps is the number");
         * ``init`` is given to a declared state ("only a hidden state takes
           an init"), or ``hidden`` without ``state``;
         * ``state`` has a window of several samples and ``method`` several
-          stages ("evaluates the rate inside the step");
+          stages, or ``substeps`` ("evaluates the rate inside the step");
         * ``rate`` has no window ("acts on the window of its stream") or more
           than one sample ("takes one rate sample per step");
         * ``init`` is not one sample of the features and sequence of
@@ -715,17 +763,17 @@ class Integrate:
 
         At the rollout (:meth:`Modely.loop`, :class:`Loop`), if two Integrates
         or Derivatives have different ``dt`` ("advances every state by one
-        time step"), or if, with a method of several stages:
+        time step"), or if, with a method of several stages or substeps:
 
         * the result is read in the step by another stream than an output
           ("exists only once every stage is computed");
-        * the rate reads the state of an Integrate of another method ("keeps
-          its value at the start of the step");
+        * the rate reads the state of an Integrate of another method, or
+          other substeps ("keeps its value at the start of the step");
         * ``dt`` is computed from an integrated state.
 
         Called, trained, validated or exported without a rollout, a model
-        whose step integrates by a method of several stages ("needs the
-        stages of a rollout").
+        whose step integrates by a method of several stages, or in substeps
+        ("needs the stages of a rollout").
     TypeError
         If ``dt`` is not a number or a stream, if ``init`` is not a stream,
         a number or None, if ``state`` is not an Input, or if ``rate`` is
@@ -757,7 +805,9 @@ class Integrate:
     * the outputs take their value at the first stage, the start of the
       step, but the result of an Integrate, which is its value at the end.
 
-    With ``EULER`` alone, there is one stage, and the step is the step model.
+    With ``substeps=n`` the rollout takes :math:`n` steps of the method of
+    :math:`\Delta t / n` each, the inputs held. With ``EULER`` alone and no
+    substeps, there is one stage, and the step is the step model.
 
     Basic Examples
     --------------
@@ -810,6 +860,16 @@ class Integrate:
     >>> model = Modely("hidden", inputs=[u], outputs=[Output("y", y_next)]).loop().build()
     >>> keras.ops.convert_to_numpy(model({"u": np.ones((1, 3, 1, 1))})["y"]).ravel()
     array([2.5, 3. , 3.5], dtype=float32)
+
+    ``substeps`` integrates each step in equal parts. The fast decay
+    :math:`q' = -30 q` by ``EULER`` in 0.1 s steps grows, -2, 4, -8; in
+    2 substeps of 0.05 s it decays:
+
+    >>> q = Input("q", tw=1)
+    >>> q_next = Integrate(dt=0.1, substeps=2, state=q)(-30.0 * q)
+    >>> fast = Modely("fast", inputs=[q], outputs=[Output("q", q_next)]).loop(seq=3).build()
+    >>> keras.ops.convert_to_numpy(fast({"q": np.ones((1, 3, 1, 1))})["q"]).ravel()
+    array([0.25    , 0.0625  , 0.015625], dtype=float32)
 
     ``dt`` can be a stream, here one step per sample of data:
 
@@ -915,8 +975,8 @@ class Integrate:
 
     .. versionadded:: 2.0
     .. versionchanged:: 2.1
-       ``state``, ``hidden``, ``dt`` as a stream, and the methods of several
-       stages, which replace ``Ode``. ``init_rate`` and the trapezoidal
+       ``state``, ``hidden``, ``substeps``, ``dt`` as a stream, and the
+       methods of several stages, which replace ``Ode``. ``init_rate`` and the trapezoidal
        method are removed.
     """
 
@@ -927,12 +987,14 @@ class Integrate:
         init: Stream | float | None = None,
         state: Input | None = None,
         hidden: bool = False,
+        substeps: int = 1,
         name: str | None = None,
     ):
         from nnodely.core.dag import _next_name
 
         self._dt = _validate_step(dt, "Integrate")
         self._method = _validate_method(method, "Integrate")
+        self._substeps = _validate_substeps(substeps, "Integrate")
         self._init = _validate_init("Integrate", init)
         if state is not None and not isinstance(state, Input):
             got = (
@@ -969,13 +1031,18 @@ class Integrate:
                 f"{state.shape}, and a state holds its value at a step as one "
                 "sample. Declare the Input with tw=1."
             )
-        if state is not None and state.tw != 1 and _stages(self._method) > 1:
+        if (
+            state is not None
+            and state.tw != 1
+            and _stages(self._method) * self._substeps > 1
+        ):
             raise ValueError(
                 f"Integrate: the state {state.name!r} has a window of "
-                f"{state.tw} samples, and {self._method.value!r} evaluates the "
-                "rate inside the step, between the samples the window holds. "
-                "Declare the Input with tw=1, or integrate it by "
-                "IntegrationMethod.EULER, which evaluates the rate once a step."
+                f"{state.tw} samples, and {_solver_name(self._method, self._substeps)} "
+                "evaluates the rate inside the step, between the samples the "
+                "window holds. Declare the Input with tw=1, or integrate it by "
+                "IntegrationMethod.EULER without substeps, which evaluates the "
+                "rate once a step."
             )
         self._state = state
         self._hidden = hidden
@@ -991,6 +1058,7 @@ class Integrate:
             init=self._init,
             state=self._state,
             hidden=self._hidden,
+            substeps=self._substeps,
         )
 
     def __call__(self, rate):
@@ -1032,9 +1100,12 @@ class Integrate:
             # A state with a window starts from its newest sample, and the
             # feedback shifts the result into the window.
             start = state if state.tw == 1 else TimeSelect(-1)(state)
-            value = IntegrateStep(dt=self._dt, method=self._method, name=self.name)(
-                start, rate
-            )
+            value = IntegrateStep(
+                dt=self._dt,
+                method=self._method,
+                substeps=self._substeps,
+                name=self.name,
+            )(start, rate)
             return state.feedback(value, init=self._init, hidden=self._hidden)
 
         # Every call integrates a rate of its own, so each has its own state.
@@ -1046,15 +1117,33 @@ class Integrate:
             f"{call_name}_{rate.name}", dim=rate.dim, seq=_declared_seq(rate), tw=1
         )
         integral._hidden = True
-        value = IntegrateStep(dt=self._dt, method=self._method, name=call_name)(
-            integral, rate
-        )
+        value = IntegrateStep(
+            dt=self._dt, method=self._method, substeps=self._substeps, name=call_name
+        )(integral, rate)
         return integral._feed_back(value, init=self._init)
 
 
 def _method_of(node) -> IntegrationMethod:
     """The method of an IntegrateStep node, made by the layer or loaded."""
     return IntegrationMethod(node._properties["method"])
+
+
+def _substeps_of(node) -> int:
+    """The substeps of an IntegrateStep node; one for a node saved without."""
+    return int(node._properties.get("substeps", 1))
+
+
+def _evaluations(node) -> int:
+    """How many times a rollout evaluates the step for an IntegrateStep
+    node: the stages of its method in every substep."""
+    return _stages(_method_of(node)) * _substeps_of(node)
+
+
+def _solver_name(method: IntegrationMethod, substeps: int) -> str:
+    """A method and its substeps, as the errors name them."""
+    if substeps == 1:
+        return repr(method.value)
+    return f"{method.value!r} in {substeps} substeps"
 
 
 def _step_dt(node) -> float | Stream:
@@ -1064,16 +1153,16 @@ def _step_dt(node) -> float | Stream:
     return node._preds[-1] if dt is None else dt
 
 
-def _integrated_method(state, update) -> IntegrationMethod | None:
-    """The method ``update`` integrates ``state`` with, when it is the step
-    of an IntegrateStep called on ``state`` (or on its newest sample) as what
-    it starts from: the state of an Integrate. None for any other update, a
-    state of a feedback."""
+def _integrated_solver(state, update) -> tuple[IntegrationMethod, int] | None:
+    """The method and the substeps ``update`` integrates ``state`` with, when
+    it is the step of an IntegrateStep called on ``state`` (or on its newest
+    sample) as what it starts from: the state of an Integrate. None for any
+    other update, a state of a feedback."""
     if not isinstance(update, IntegrateStep) or len(update._preds) < 2:
         return None
     start = update._preds[1]
     if start is state or (isinstance(start, TimeSelect) and start._preds[0] is state):
-        return _method_of(update)
+        return _method_of(update), _substeps_of(update)
     return None
 
 
@@ -1106,9 +1195,9 @@ def _check_integration(
     streams of the step are one, and ``who`` names the rollout in the errors.
     """
     integrated = {
-        id(state): (state, update, method)
+        id(state): (state, update, solver)
         for state, update in pairs
-        if (method := _integrated_method(state, update)) is not None
+        if (solver := _integrated_solver(state, update)) is not None
     }
 
     # Every state advances by one time step: the step of an Integrate, or of
@@ -1140,34 +1229,35 @@ def _check_integration(
         )
 
     staged = {
-        key: (state, update, method)
-        for key, (state, update, method) in integrated.items()
-        if _stages(method) > 1
+        key: (state, update, solver)
+        for key, (state, update, solver) in integrated.items()
+        if _evaluations(update) > 1
     }
     updates = {id(update) for _, update, _ in integrated.values()}
 
-    # A method of several stages integrates only the update of a state: an
-    # IntegrateStep of one elsewhere would take one Euler step.
+    # A method of several stages, or substeps, integrates only the update of
+    # a state: an IntegrateStep of one elsewhere would take one Euler step.
     for node in nodes:
         if (
             isinstance(node, IntegrateStep)
-            and _stages(_method_of(node)) > 1
+            and _evaluations(node) > 1
             and id(node) not in updates
         ):
             raise ValueError(
                 f"{who}: {node.name!r} integrates by "
-                f"{_method_of(node).value!r}, whose stages a rollout evaluates "
-                "for the update of a state alone, "
+                f"{_solver_name(_method_of(node), _substeps_of(node))}, which a "
+                "rollout evaluates for the update of a state alone, "
                 "Integrate(dt=..., method=..., state=x)(rate). Give it a state, "
-                "or integrate it by IntegrationMethod.EULER."
+                "or integrate it by IntegrationMethod.EULER without substeps."
             )
 
     readers: dict[int, list] = {}
     for node in nodes:
         for pred in node._preds:
             readers.setdefault(id(pred), []).append(node)
-    others = {key: (state, method) for key, (state, _, method) in integrated.items()}
-    for state, update, method in staged.values():
+    others = {key: (state, solver) for key, (state, _, solver) in integrated.items()}
+    for state, update, solver in staged.values():
+        shown_solver = _solver_name(*solver)
         # The result is the value at the end of the step: only the output the
         # rollout replaces with it reads it.
         reader = next(
@@ -1188,11 +1278,11 @@ def _check_integration(
             raise ValueError(
                 f"{who}: {shown} reads the result of the Integrate of "
                 f"{state.name!r}, its value at the end of the step by "
-                f"{method.value!r}, which exists only once every stage is "
+                f"{shown_solver}, which exists only once every stage is "
                 f"computed. Read the state {state.name!r} instead, or, to read "
                 f"that value within the step, integrate {state.name!r} by "
-                "IntegrationMethod.EULER, as every Integrate whose rate "
-                "reads it."
+                "IntegrationMethod.EULER without substeps, as every Integrate "
+                "whose rate reads it."
             )
         outputs = [
             node for node in readers.get(id(update), []) if isinstance(node, Output)
@@ -1202,23 +1292,24 @@ def _check_integration(
                 f"{who}: the result of the Integrate of {state.name!r} is "
                 f"given as {len(outputs)} outputs, "
                 f"{sorted(node.name for node in outputs)}, and the rollout "
-                f"gives its value at the end of the step by {method.value!r} "
+                f"gives its value at the end of the step by {shown_solver} "
                 "to one only. Give it as one output."
             )
         rate = update._preds[0]
         found = _reaches(
             [rate],
-            {key: value for key, value in others.items() if value[1] != method},
+            {key: value for key, value in others.items() if value[1] != solver},
         )
         if found is not None:
-            other, other_method = found
+            other, other_solver = found
             raise ValueError(
                 f"{who}: the rate of {state.name!r}, integrated by "
-                f"{method.value!r}, reads {other.name!r}, integrated by "
-                f"{other_method.value!r}. During the stages of "
-                f"{method.value!r}, {other.name!r} keeps its value at the "
+                f"{shown_solver}, reads {other.name!r}, integrated by "
+                f"{_solver_name(*other_solver)}. During the stages of "
+                f"{shown_solver}, {other.name!r} keeps its value at the "
                 f"start of the step, so {state.name!r} would be integrated by "
-                "the Euler rule. Integrate both by one method."
+                "the Euler rule. Integrate both by one method, in the same "
+                "substeps."
             )
         dt = _step_dt(update)
         if isinstance(dt, Stream):
@@ -1229,7 +1320,7 @@ def _check_integration(
                     f"computed from the integrated state {found[0].name!r}, "
                     "which moves during the stages of the step: compute it "
                     "from inputs and other states, or integrate by "
-                    "IntegrationMethod.EULER."
+                    "IntegrationMethod.EULER without substeps."
                 )
 
 
