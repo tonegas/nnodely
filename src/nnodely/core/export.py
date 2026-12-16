@@ -121,6 +121,7 @@ def export_keras(model, path: str | os.PathLike, filename: str | None = None) ->
     if model._keras_inference_model is None:
         raise ValueError("Model is not built. Call build() before export_keras().")
     model._check_names_built()
+    model._check_one_step()
 
     if not isinstance(model._keras_inference_model, keras.Model):
         raise TypeError(
@@ -179,6 +180,7 @@ def export_onnx(
     if model._keras_inference_model is None:
         raise ValueError("Model is not built. Call build() before export_onnx().")
     model._check_names_built()
+    model._check_one_step()
     _positive_int(batch_size, "batch_size")
     if seq is not None:
         _positive_int(seq, "seq")

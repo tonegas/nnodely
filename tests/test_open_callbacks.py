@@ -13,6 +13,7 @@ from nnodely import (
     Input,
     Integrate,
     IntegrateStep,
+    IntegrationMethod,
     Loop,
     Modely,
     Output,
@@ -249,7 +250,10 @@ def test_integrate_and_derivative_feed_back_inputs_of_their_own():
             inputs=[acc, v0],
             outputs=[
                 Output("oc_hl_pos", Integrate(dt=dt)(Integrate(dt=dt, init=v0)(acc))),
-                Output("oc_hl_trap", Integrate(method="trapezoidal", dt=dt)(acc)),
+                Output(
+                    "oc_hl_rk4",
+                    Integrate(dt=dt, method=IntegrationMethod.RUNGE_KUTTA_4)(acc),
+                ),
                 Output("oc_hl_der", Derivative(dt=dt)(acc)),
             ],
         )
@@ -259,12 +263,11 @@ def test_integrate_and_derivative_feed_back_inputs_of_their_own():
 
     result = model({"oc_hl_acc": data, "oc_hl_v0": np.full_like(data, 0.5)})
     a = data[..., 0, 0]
-    # The trapezoid's first step averages the rate with the one before it,
-    # zero without init_rate.
-    previous = np.concatenate([np.zeros_like(a[:, :1]), a[:, :-1]], axis=1)
+    # The rollout holds acc through the step, so its stages all read the same
+    # rate and Runge-Kutta 4 adds what Euler does.
     expected = {
         "pos": dt * np.cumsum(0.5 + dt * np.cumsum(a, axis=1), axis=1),
-        "trap": dt * np.cumsum((previous + a) / 2, axis=1),
+        "rk4": dt * np.cumsum(a, axis=1),
         "der": np.diff(a, axis=1, prepend=0.0) / dt,
     }
     for name, values in expected.items():
@@ -282,7 +285,6 @@ def test_a_modely_starts_integrate_derivative_and_buffer_from_their_init(tmp_pat
     # data.
     rate, v0 = Input("oc_one_rate", tw=1), Input("oc_one_v0", tw=1)
     past0 = Input("oc_one_past0", tw=2)
-    trapezoidal = Integrate(method="trapezoidal", dt=0.5, init=1.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         model = Modely(
@@ -291,13 +293,6 @@ def test_a_modely_starts_integrate_derivative_and_buffer_from_their_init(tmp_pat
             outputs=[
                 Output("oc_one_int", Integrate(dt=0.5, init=v0)(rate)),
                 Output("oc_one_int_zero", Integrate(dt=0.5)(rate)),
-                Output("oc_one_trap", trapezoidal(rate)),
-                Output(
-                    "oc_one_trap_rate",
-                    Integrate(method="trapezoidal", dt=0.5, init=1.0, init_rate=v0)(
-                        rate
-                    ),
-                ),
                 Output("oc_one_der", Derivative(dt=0.5, init=v0)(rate)),
                 Output("oc_one_der_zero", Derivative(dt=0.5)(Derivative(dt=0.5)(rate))),
                 Output("oc_one_buf", Buffer(tw=3, init=v0)(rate)),
@@ -313,7 +308,7 @@ def test_a_modely_starts_integrate_derivative_and_buffer_from_their_init(tmp_pat
         sorted(row["input"].name for row in rows if row["flags"] != "hidden") == names
     )
     hidden = [row for row in rows if row["flags"] == "hidden"]
-    assert len(hidden) == 12 and all(row["input"]._hidden for row in hidden)
+    assert len(hidden) == 8 and all(row["input"]._hidden for row in hidden)
 
     data = {
         "oc_one_rate": np.full((2, 1, 1), 4.0, np.float32),
@@ -323,8 +318,6 @@ def test_a_modely_starts_integrate_derivative_and_buffer_from_their_init(tmp_pat
     expected = {
         "int": [3.0, 0.0],
         "int_zero": [2.0, 2.0],
-        "trap": [2.0, 2.0],
-        "trap_rate": [2.25, 1.5],
         "der": [6.0, 12.0],
         "der_zero": [16.0, 16.0],
         "buf": [1.0, 1.0, 4.0, -2.0, -2.0, 4.0],

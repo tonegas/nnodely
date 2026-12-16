@@ -7,6 +7,7 @@ import pytest
 from conftest import CONVERGED, to_numpy
 from nnodely import (
     Buffer,
+    Cos,
     DataLoader,
     Derivative,
     DerivativeStep,
@@ -15,6 +16,7 @@ from nnodely import (
     Input,
     Integrate,
     IntegrateStep,
+    IntegrationMethod,
     Linear,
     Loop,
     Modely,
@@ -612,7 +614,7 @@ def test_derivative_wrt_time_poly_order_is_the_backward_difference_of_that_order
 
 def test_derivative_wrt_time_inverts_the_integral():
     """Differentiating and integrating are exact inverses on a window: the
-    rectangular rule sums exactly the increments the backward difference
+    Euler rule sums exactly the increments the backward difference
     produced, so a physics residual written with both stays consistent. Both
     layers default their initial condition to zero, so the round trip returns
     the signal itself."""
@@ -624,9 +626,7 @@ def test_derivative_wrt_time_inverts_the_integral():
     model = Modely(
         "derivative_time_inverse_model",
         inputs=[v],
-        outputs=[
-            Output("roundtrip", IntegrateStep(method="rectangular", dt=dt)(derivative))
-        ],
+        outputs=[Output("roundtrip", IntegrateStep(dt=dt)(derivative))],
     ).build()
 
     samples = np.array([2.0, 3.5, 3.0, 7.0, 11.0], dtype=np.float32)
@@ -995,20 +995,10 @@ def test_integrate_pos_vel():
     )
 
 
-def _integrated(rate, dt, init=0.0, rule="rectangular", init_rate=0.0):
+def _integrated(rate, dt, init=0.0):
     """The recurrence the layer implements: every sample integrates the
-    interval that *ends* at it, starting from the value before the window -
-    and, for the trapezoid, from the rate before it."""
-    trajectory = np.empty_like(rate)
-    previous, previous_rate = init, init_rate
-    for i in range(len(rate)):
-        if rule == "trapezoidal":
-            increment = dt / 2.0 * (previous_rate + rate[i])
-        else:
-            increment = dt * rate[i]
-        previous, previous_rate = previous + increment, rate[i]
-        trajectory[i] = previous
-    return trajectory
+    interval that *ends* at it, starting from the value before the window."""
+    return init + dt * np.cumsum(rate)
 
 
 def test_integrate_one_sample_window_is_one_step():
@@ -1045,23 +1035,16 @@ def test_integrate_one_sample_window_is_one_step():
     )
 
 
-def test_integrate_trapezoidal_over_a_window():
-    dt = 0.1
+def test_integrate_a_window_by_the_euler_rule_only():
+    """Over a window the rate is known at the samples only, and the stages of
+    the other methods need it between them."""
     v = Input("v", dim=1, tw=2)
-    model = Modely(
-        "integrate_trap_model",
-        inputs=[v],
-        outputs=[Output("integral", IntegrateStep(method="trapezoidal", dt=dt)(v))],
-    ).build()
-
-    samples = np.array([2.0, 4.0], dtype=np.float32)
-    result = to_numpy(model({"v": samples.reshape(1, 2, 1)})["integral"])
-    np.testing.assert_allclose(
-        result,
-        _integrated(samples, dt, rule="trapezoidal").reshape(1, 2, 1),
-        rtol=1e-5,
-        atol=1e-5,
+    with pytest.raises(ValueError, match="by the Euler rule only"):
+        IntegrateStep(dt=0.1, method=IntegrationMethod.RUNGE_KUTTA_4)(v)
+    one = IntegrateStep(dt=0.1, method=IntegrationMethod.RUNGE_KUTTA_4)(
+        TimeSelect(-1)(v)
     )
+    assert one.shape.tuple == (1, 1)
 
 
 def test_integrate_over_arbitrary_layer_output():
@@ -1073,16 +1056,14 @@ def test_integrate_over_arbitrary_layer_output():
     model = Modely(
         "integrate_arbitrary_layer_model",
         inputs=[v],
-        outputs=[
-            Output("integral", IntegrateStep(method="trapezoidal", dt=dt)(scaled))
-        ],
+        outputs=[Output("integral", IntegrateStep(dt=dt)(scaled))],
     ).build()
 
     samples = np.array([2.0, 4.0], dtype=np.float32)
     result = to_numpy(model({"v": samples.reshape(1, 2, 1)})["integral"])
     np.testing.assert_allclose(
         result,
-        _integrated(2.0 * samples, dt, rule="trapezoidal").reshape(1, 2, 1),
+        _integrated(2.0 * samples, dt).reshape(1, 2, 1),
         rtol=1e-5,
         atol=1e-5,
     )
@@ -1090,28 +1071,15 @@ def test_integrate_over_arbitrary_layer_output():
 
 def test_integrate_accepts_any_window_length():
     """The rule is a property of the quadrature, not of the window: no length
-    is required, and over one sample the trapezoid averages the rate with the
-    one before the window (zero when it is not given, half the rectangle),
-    and is the rectangle when that rate is the same."""
+    is required, and one sample is the bare Euler increment."""
     dt = 0.1
     v = Input("v", dim=1, tw=5)
     model = Modely(
         "integrate_any_window_model",
         inputs=[v],
         outputs=[
-            Output(
-                "one", IntegrateStep(method="trapezoidal", dt=dt)(TimeSelect(-1)(v))
-            ),
-            Output(
-                "euler_one", IntegrateStep(method="euler", dt=dt)(TimeSelect(-1)(v))
-            ),
-            Output(
-                "same_before",
-                IntegrateStep(method="trapezoidal", dt=dt)(
-                    0.0, TimeSelect(-1)(v), TimeSelect(-1)(v)
-                ),
-            ),
-            Output("five", IntegrateStep(method="trapezoidal", dt=dt)(v)),
+            Output("one", IntegrateStep(dt=dt)(TimeSelect(-1)(v))),
+            Output("five", IntegrateStep(dt=dt)(v)),
         ],
     ).build()
 
@@ -1119,18 +1087,13 @@ def test_integrate_accepts_any_window_length():
     result = model({"v": samples.reshape(1, 5, 1)})
 
     assert to_numpy(result["five"]).shape == (1, 5, 1)
-    np.testing.assert_allclose(
-        to_numpy(result["one"]), to_numpy(result["euler_one"]) / 2.0, rtol=1e-6
-    )
-    np.testing.assert_allclose(
-        to_numpy(result["same_before"]), to_numpy(result["euler_one"]), rtol=1e-6
-    )
+    np.testing.assert_allclose(to_numpy(result["one"]).ravel(), [dt * 8.0], rtol=1e-6)
 
 
 def test_integrate_unknown_solver_raises():
-    """Only quadrature rules are named. "heun" and "rk4" are
-    predictor-correctors, which no quadrature over an observed rate is."""
-    for solver in ("rk4", "heun"):
+    """The trapezoid and the rectangle are no methods any more: the rollout
+    integrates a rate by its explicit Runge-Kutta methods."""
+    for solver in ("trapezoidal", "rectangular", "rk4"):
         with pytest.raises(ValueError, match="method"):
             IntegrateStep(method=solver, dt=0.1)
 
@@ -1169,7 +1132,7 @@ def test_integrate_save_load_round_trip(tmp_path):
     model = Modely(
         "integrate_save_model",
         inputs=[v],
-        outputs=[Output("integral", IntegrateStep(method="trapezoidal", dt=dt)(v))],
+        outputs=[Output("integral", IntegrateStep(dt=dt)(v))],
     ).build()
 
     values = np.array([[[2.0], [4.0]]], dtype=np.float32)
@@ -1234,37 +1197,16 @@ def test_integrate_running_integral_over_a_window():
     model = Modely(
         "integrate_running_model",
         inputs=[v],
-        outputs=[Output("integral", IntegrateStep(method="trapezoidal", dt=dt)(v))],
+        outputs=[Output("integral", IntegrateStep(dt=dt)(v))],
     ).build()
 
     samples = np.array([1.0, 2.0, 3.0, 5.0], dtype=np.float32)
     result = to_numpy(model({"v": samples.reshape(1, 4, 1)})["integral"])
     np.testing.assert_allclose(
         result,
-        _integrated(samples, dt, rule="trapezoidal").reshape(1, 4, 1),
+        _integrated(samples, dt).reshape(1, 4, 1),
         rtol=1e-5,
         atol=1e-5,
-    )
-
-
-def test_integrate_solver_aliases():
-    """ "euler" is the rectangular rule under the name it has when the window
-    is one sample and the layer is one step of a recurrence."""
-    dt = 0.1
-    v = Input("v", dim=1, tw=4)
-    model = Modely(
-        "integrate_alias_model",
-        inputs=[v],
-        outputs=[
-            Output("euler", IntegrateStep(method="euler", dt=dt)(v)),
-            Output("rectangular", IntegrateStep(method="rectangular", dt=dt)(v)),
-        ],
-    ).build()
-
-    values = np.array([[[1.0], [2.0], [3.0], [5.0]]], dtype=np.float32)
-    result = model({"v": values})
-    np.testing.assert_allclose(
-        to_numpy(result["euler"]), to_numpy(result["rectangular"]), rtol=1e-6, atol=1e-6
     )
 
 
@@ -1314,7 +1256,7 @@ def test_integrate_init_stream_per_sample_of_the_batch():
         outputs=[
             Output(
                 "trajectory",
-                IntegrateStep(method="trapezoidal", dt=dt)(state, rate),
+                IntegrateStep(dt=dt)(state, rate),
             )
         ],
     ).build()
@@ -1333,10 +1275,7 @@ def test_integrate_init_stream_per_sample_of_the_batch():
     )
 
     expected = np.stack(
-        [
-            _integrated(row, dt, start, rule="trapezoidal")
-            for row, start in zip(samples, initial[:, 0])
-        ],
+        [_integrated(row, dt, start) for row, start in zip(samples, initial[:, 0])],
         axis=0,
     )
 
@@ -1481,7 +1420,7 @@ def test_integrate_with_init_inverts_the_derivative_exactly():
     window = v
 
     derivative = DerivativeStep(dt=dt)(previous, window)
-    roundtrip = IntegrateStep(method="rectangular", dt=dt)(previous, derivative)
+    roundtrip = IntegrateStep(dt=dt)(previous, derivative)
 
     model = Modely(
         "integrate_inverse_model",
@@ -1528,7 +1467,7 @@ def test_integrate_init_save_load_round_trip(tmp_path):
         outputs=[
             Output(
                 "trajectory",
-                IntegrateStep(method="trapezoidal", dt=dt)(state, rate),
+                IntegrateStep(dt=dt)(state, rate),
             ),
             Output(
                 "step",
@@ -1567,7 +1506,7 @@ def _integrate_init_export_model():
         outputs=[
             Output(
                 "trajectory",
-                IntegrateStep(method="trapezoidal", dt=dt)(state, rate),
+                IntegrateStep(dt=dt)(state, rate),
             ),
             Output(
                 "step",
@@ -1702,90 +1641,6 @@ def test_differentiate_has_the_shape_of_its_input():
     )
 
 
-def test_the_trapezoid_starts_from_the_rate_before_the_first_step(tmp_path):
-    """y[0] = init + dt/2 * (init_rate + rate[0]), init_rate zero without one:
-    the same over a window, step by step, in a Loop and written by hand."""
-    rates = np.arange(1.0, 6.0, dtype=np.float32)
-    from_rest = _integrated(rates, 1.0, 10.0, "trapezoidal")
-    from_one = _integrated(rates, 1.0, 10.0, "trapezoidal", init_rate=1.0)
-    np.testing.assert_allclose(from_rest, [10.5, 12.0, 14.5, 18.0, 22.5])
-
-    def rolled(model, data, name):
-        return to_numpy(model(data)[name]).ravel()
-
-    w = Input("trap0_w", tw=5)
-    window = Modely(
-        "trap0_window",
-        inputs=[w],
-        outputs=[
-            Output("trap0_rest", IntegrateStep(method="trapezoidal", dt=1.0)(10.0, w)),
-            Output(
-                "trap0_one",
-                IntegrateStep(method="trapezoidal", dt=1.0)(10.0, 1.0, w),
-            ),
-        ],
-    ).build()
-    data = {"trap0_w": rates.reshape(1, 5, 1)}
-    np.testing.assert_allclose(rolled(window, data, "trap0_rest"), from_rest)
-    np.testing.assert_allclose(rolled(window, data, "trap0_one"), from_one)
-
-    # Step by step, init and init_rate Inputs of the step that a Loop binds.
-    r, y0, r0 = Input("trap0_r", tw=1), Input("trap0_y0", tw=1), Input("trap0_r0", tw=1)
-    integral = Integrate(method="trapezoidal", dt=1.0, init=y0, init_rate=r0)(r)
-    step = Modely(
-        "trap0_step", inputs=[r, y0, r0], outputs=[Output("trap0_y", integral)]
-    )
-    r_seq, y0_out, r0_out = (
-        Input("trap0_r_seq", seq=-1, tw=1),
-        Input("trap0_y0_out", tw=1),
-        Input("trap0_r0_out", tw=1),
-    )
-    loop = Modely(
-        "trap0_loop",
-        inputs=[r_seq, y0_out, r0_out],
-        outputs=[
-            Output("trap0_traj", Loop(f=step)({r: r_seq, y0: y0_out, r0: r0_out}))
-        ],
-    ).build()
-    data = {
-        "trap0_r_seq": rates.reshape(1, 5, 1, 1),
-        "trap0_y0_out": np.full((1, 1, 1), 10.0, np.float32),
-        "trap0_r0_out": np.ones((1, 1, 1), np.float32),
-    }
-    np.testing.assert_allclose(rolled(loop, data, "trap0_traj"), from_one)
-    loop.save(tmp_path / "trap0_loop")
-    loaded = Modely.load(tmp_path / "trap0_loop")
-    np.testing.assert_allclose(rolled(loaded, data, "trap0_traj"), from_one)
-
-    # By hand: one sample of IntegrateStep is one trapezoid, given the rate of
-    # the previous step.
-    x, previous, u = (
-        Input("trap0_x", tw=1),
-        Input("trap0_prev", tw=1),
-        Input("trap0_u", tw=1),
-    )
-    x_next = x.feedback(IntegrateStep(method="trapezoidal", dt=1.0)(x, previous, u))
-    previous.feedback(u)
-    by_hand = (
-        Modely(
-            "trap0_hand", inputs=[u, x, previous], outputs=[Output("trap0_hx", x_next)]
-        )
-        .loop()
-        .build()
-    )
-    data = {
-        "trap0_u": rates.reshape(1, 5, 1, 1),
-        "trap0_x": np.full((1, 5, 1, 1), 10.0, np.float32),
-        "trap0_prev": np.ones((1, 5, 1, 1), np.float32),
-    }
-    np.testing.assert_allclose(rolled(by_hand, data, "trap0_hx"), from_one)
-
-    with pytest.raises(TypeError, match="init, init_rate, signal"):
-        IntegrateStep(method="trapezoidal", dt=1.0)(10.0, 1.0, 1.0, w)
-    with pytest.raises(TypeError, match="init, signal"):
-        IntegrateStep(method="euler", dt=1.0)(10.0, 1.0, w)
-
-
 def test_integrate_derivative_and_buffer_take_their_signal_and_init_alike():
     """Each keeps the past of its signal in hidden Inputs named after the
     block and the signal, returns a result named after the block, and takes
@@ -1793,9 +1648,7 @@ def test_integrate_derivative_and_buffer_take_their_signal_and_init_alike():
     dim."""
     signal = Input("alike_s", dim=2, seq=3, tw=1)
     scalar = Input("alike_init", seq=3, tw=1)
-    integral = Integrate(
-        method="trapezoidal", dt=1.0, init=scalar, init_rate=scalar, name="alike_int"
-    )(signal)
+    integral = Integrate(dt=1.0, init=scalar, name="alike_int")(signal)
     derivative = Derivative(dt=1.0, init=scalar, name="alike_der")(signal)
     window = Buffer(tw=3, init=scalar, name="alike_buf")(signal)
     assert (integral.name, derivative.name, window.name) == (
@@ -1819,7 +1672,6 @@ def test_integrate_derivative_and_buffer_take_their_signal_and_init_alike():
     }
     assert hidden == {
         "alike_int_alike_s": (3,),
-        "alike_int_alike_s_rate": (3,),
         "alike_der_alike_s": (3,),
         "alike_buf_alike_s": (3,),
     }
@@ -1829,11 +1681,447 @@ def test_integrate_derivative_and_buffer_take_their_signal_and_init_alike():
         {"alike_s": values, "alike_init": np.full((1, 2, 3, 1, 1), 0.5, np.float32)}
     )
     first = values[:, 0]
-    np.testing.assert_allclose(
-        to_numpy(result["alike_i"])[:, 0], 0.5 + (0.5 + first) / 2
-    )
+    np.testing.assert_allclose(to_numpy(result["alike_i"])[:, 0], 0.5 + first)
     np.testing.assert_allclose(to_numpy(result["alike_d"])[:, 0], first - 0.5)
     np.testing.assert_allclose(to_numpy(result["alike_b"])[:, 0, :, :2], 0.5)
 
     with pytest.raises(ValueError, match="nothing for init to start"):
         Buffer(tw=1, init=0.5)
+
+
+def _decay(method, steps, horizon=1.0):
+    """x' = -x from x(0) = 1 over `horizon` in `steps` steps of the method, its
+    exact value exp(-horizon)."""
+    x = Input(f"decay_{method.name}_{steps}", tw=1)
+    x_next = Integrate(dt=horizon / steps, method=method, state=x)(-1.0 * x)
+    model = (
+        Modely(
+            f"decay_{method.name}_{steps}_model",
+            inputs=[x],
+            outputs=[Output(f"decay_{method.name}_{steps}_out", x_next)],
+        )
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, steps, 1, 1), dtype=np.float32)
+    start[:, 0] = 1.0
+    result = model({x.name: start})[f"decay_{method.name}_{steps}_out"]
+    return float(to_numpy(result).ravel()[-1])
+
+
+@pytest.mark.extended
+@pytest.mark.parametrize(
+    "method, order",
+    [
+        (IntegrationMethod.EULER, 1),
+        (IntegrationMethod.HEUN, 2),
+        (IntegrationMethod.BOGACKI_SHAMPINE, 3),
+    ],
+)
+def test_halving_the_step_shrinks_the_error_by_the_order_of_the_method(method, order):
+    # What pins each tableau to the method it claims to be.
+    coarse = abs(_decay(method, 10) - np.exp(-1.0))
+    fine = abs(_decay(method, 20) - np.exp(-1.0))
+    assert np.log2(coarse / fine) == pytest.approx(order, abs=0.2)
+
+
+@pytest.mark.extended
+@pytest.mark.parametrize(
+    "method", [IntegrationMethod.RUNGE_KUTTA_4, IntegrationMethod.DORMAND_PRINCE_5]
+)
+def test_the_high_order_methods_reach_float32_precision_in_ten_steps(method):
+    # At the float32 noise floor the order estimate means nothing: the
+    # absolute error is the check.
+    assert _decay(method, 10) == pytest.approx(np.exp(-1.0), abs=1e-5)
+
+
+@pytest.mark.slow
+def test_runge_kutta_4_matches_its_stages_written_by_hand():
+    pos, vel = Input("Xpos", tw=1), Input("Xvelocity", tw=1)
+    angle, ang_vel = Input("Xangle", tw=1), Input("Xangular_velocity", tw=1)
+    force = Input("action", tw=1)
+    g, dt = 9.81, 0.02
+    gear, m1, m2, length, b, d, inertia = (
+        Parameter(name, value=[value])
+        for name, value in zip(
+            "gear m1 m2 l b d I".split(), [1.3, 0.9, 0.4, 0.6, 0.15, 0.05, 0.08]
+        )
+    )
+
+    def inverted_pendulum(p, v, alpha, omega):
+        sin, cos = Sin()(alpha), Cos()(alpha)
+        i_eff = inertia + m2 * length**2
+        denom = (m1 + m2) * i_eff - (m2 * length * cos) ** 2
+        f = gear * force
+        omega_dot = (
+            (m1 + m2) * m2 * g * length * sin
+            - m2**2 * length**2 * omega**2 * sin * cos
+            - (m1 + m2) * d * omega
+            + m2 * length * b * v * cos
+            - m2 * length * cos * f
+        ) / denom
+        v_dot = (
+            i_eff * m2 * length * omega**2 * sin
+            - i_eff * b * v
+            - m2**2 * length**2 * g * sin * cos
+            + m2 * length * d * omega * cos
+            + f * i_eff
+        ) / denom
+        return [v, v_dot, omega, omega_dot]
+
+    # The four stages spelled out, as an application wrote them before.
+    states = (pos, vel, angle, ang_vel)
+    k1 = inverted_pendulum(*states)
+    k2 = inverted_pendulum(*(s + k * dt / 2 for s, k in zip(states, k1)))
+    k3 = inverted_pendulum(*(s + k * dt / 2 for s, k in zip(states, k2)))
+    k4 = inverted_pendulum(*(s + k * dt for s, k in zip(states, k3)))
+    hand = [
+        s + (dt / 6) * (a + 2 * b2 + 2 * c + e)
+        for s, a, b2, c, e in zip(states, k1, k2, k3, k4)
+    ]
+    # The same by Integrate: the rollout evaluates the rates at each stage.
+    rates = inverted_pendulum(*states)
+    auto = [
+        Integrate(dt=dt, method=IntegrationMethod.RUNGE_KUTTA_4, state=s)(r)
+        for s, r in zip(states, rates)
+    ]
+
+    names = ["pos", "vel", "angle", "ang_vel"]
+    model = (
+        Modely(
+            "inv_pend_rk4",
+            inputs=[*states, force],
+            outputs=[Output(f"hand_{n}", s) for n, s in zip(names, hand)]
+            + [Output(f"auto_{n}", s) for n, s in zip(names, auto)],
+        )
+        .loop()
+        .build()
+    )
+    rng = np.random.default_rng(0)
+    feed = {
+        node.name: rng.normal(size=(4, 1, 1, 1)).astype(np.float32)
+        for node in (*states, force)
+    }
+    result = model(feed)
+    for name in names:
+        np.testing.assert_allclose(
+            to_numpy(result[f"auto_{name}"]),
+            to_numpy(result[f"hand_{name}"]),
+            atol=1e-6,
+        )
+
+
+def test_a_loop_integrates_its_body_by_runge_kutta_4():
+    steps, dt = 10, 0.05
+    x = Input("rk_body_x", tw=1)
+    x_next = Integrate(dt=dt, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(-1.0 * x)
+    body = Modely("rk_body", inputs=[x], outputs=[Output("rk_body_next", x_next)])
+    seed = Input("rk_body_seed", seq=steps, tw=1)
+    loop = Loop(f=body, collect=False, init={x: seed})()
+    model = Modely("rk_body_loop", inputs=[seed], outputs=[Output("rk_end", loop)])
+    model.build()
+
+    seed_values = np.zeros((1, steps, 1, 1), dtype=np.float32)
+    seed_values[:, 0] = 1.0
+    result = to_numpy(model({"rk_body_seed": seed_values})["rk_end"])
+    assert result.shape == (1, 1, 1)
+    assert float(result.ravel()[0]) == pytest.approx(np.exp(-steps * dt), abs=1e-5)
+
+
+def _decay_in_substeps(method, rate, dt, steps, substeps):
+    """x' = rate * x from x(0) = 1, `steps` steps of `dt` in `substeps`."""
+    name = f"sub_{method.name}_{steps}_{substeps}"
+    x = Input(name, tw=1)
+    x_next = Integrate(dt=dt, method=method, substeps=substeps, state=x)(rate * x)
+    model = (
+        Modely(f"{name}_model", inputs=[x], outputs=[Output(f"{name}_out", x_next)])
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, steps, 1, 1), dtype=np.float32)
+    start[:, 0] = 1.0
+    return to_numpy(model({name: start})[f"{name}_out"]).ravel()
+
+
+@pytest.mark.parametrize(
+    "method", [IntegrationMethod.EULER, IntegrationMethod.RUNGE_KUTTA_4]
+)
+def test_substeps_integrate_a_step_as_that_many_shorter_steps(method):
+    in_substeps = _decay_in_substeps(method, -3.0, 0.1, 5, substeps=4)
+    shorter = _decay_in_substeps(method, -3.0, 0.025, 20, substeps=1)
+    np.testing.assert_allclose(in_substeps, shorter[3::4], rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "method", [IntegrationMethod.EULER, IntegrationMethod.RUNGE_KUTTA_4]
+)
+def test_substeps_keep_a_fast_decay_stable(method):
+    # dt * rate = -5 is outside the stability region of both methods; four
+    # substeps bring it to -1.25, inside.
+    assert abs(_decay_in_substeps(method, -50.0, 0.1, 4, substeps=1)[-1]) > 1.0
+    assert abs(_decay_in_substeps(method, -50.0, 0.1, 4, substeps=4)[-1]) < 1e-2
+
+
+def test_substeps_are_refused_where_a_step_is_not_integrated_in_parts():
+    for substeps in (0, 1.5, True):
+        with pytest.raises(ValueError, match="substeps is the number of equal parts"):
+            Integrate(dt=0.1, substeps=substeps)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="in one step per sample"):
+        IntegrateStep(dt=0.1, substeps=2)(Input("sub_window", tw=4))
+
+    x = Input("sub_one_step", tw=1)
+    x_next = Integrate(dt=0.1, substeps=2, state=x)(-1.0 * x)
+    model = Modely(
+        "sub_one_step_model", inputs=[x], outputs=[Output("x", x_next)]
+    ).build()
+    with pytest.raises(ValueError, match="or in substeps, which needs the stages"):
+        model({"sub_one_step": np.ones((1, 1, 1))})
+
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    p, v = Input("sub_mix_p", tw=1), Input("sub_mix_v", tw=1)
+    p_next = Integrate(dt=0.1, method=rk4, state=p)(v)
+    v_next = Integrate(dt=0.1, method=rk4, substeps=2, state=v)(-1.0 * p)
+    mixed = Modely(
+        "sub_mix",
+        inputs=[p, v],
+        outputs=[Output("sub_mix_p_next", p_next), Output("sub_mix_v_next", v_next)],
+    )
+    with pytest.raises(ValueError, match="'runge_kutta_4' in 2 substeps"):
+        mixed.loop()
+
+
+def test_a_loop_of_one_step_gives_the_value_at_the_end_of_the_step_to_any_stream():
+    # The plant integrates by Runge-Kutta 4 in a model of its own; the outer
+    # model reads its values at the end of the step, and holds the command.
+    dt, steps, gain = 0.5, 6, 2.0
+    u, p, v = Input("end_u", tw=1), Input("end_p", tw=1), Input("end_v", tw=1)
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    plant = Modely(
+        "end_plant",
+        inputs=[u, p, v],
+        outputs=[
+            Output("end_p_next", Integrate(dt=dt, method=rk4, state=p)(v)),
+            Output("end_v_next", Integrate(dt=dt, method=rk4, state=v)(u)),
+        ],
+    )
+    position, velocity = Input("end_pos", tw=1), Input("end_vel", tw=1)
+    total = Input("end_total", tw=1)
+    step = Loop(f=plant, init={p: position, v: velocity}, seq=1, collect=False)(
+        {u: -gain * position}
+    )
+    p_end = step["end_p_next"]
+    position.feedback(p_end)
+    velocity.feedback(step["end_v_next"])
+    total_next = total.feedback(total + p_end, init=0.0, hidden=True)
+    model = (
+        Modely(
+            "end_outer",
+            inputs=[position, velocity],
+            outputs=[
+                Output("end_twice", 2.0 * p_end),
+                Output("end_sum", total_next),
+            ],
+        )
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, steps, 1, 1), np.float32)
+    start[:, 0] = 1.0
+    result = model({"end_pos": start, "end_vel": np.zeros_like(start)})
+
+    # The command is constant over the step, so Runge-Kutta 4 is exact.
+    expected, position_value, velocity_value = [], 1.0, 0.0
+    for _ in range(steps):
+        command = -gain * position_value
+        position_value, velocity_value = (
+            position_value + velocity_value * dt + command * dt**2 / 2,
+            velocity_value + command * dt,
+        )
+        expected.append(position_value)
+    np.testing.assert_allclose(
+        to_numpy(result["end_twice"]).ravel(), 2.0 * np.array(expected), rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        to_numpy(result["end_sum"]).ravel(), np.cumsum(expected), rtol=1e-5
+    )
+
+
+def test_an_euler_state_keeps_a_window_of_its_past():
+    # x' = -x(t - 2 dt) + u: the rate reads the oldest sample of the window,
+    # which Euler evaluates once per step, so no stage falls between samples.
+    u, x = Input("delay_u", tw=1), Input("delay_x", tw=3)
+    x_next = Integrate(dt=0.5, state=x, hidden=True, init=1.0)(
+        -1.0 * TimeSelect(-3)(x) + u
+    )
+    model = (
+        Modely("delay", inputs=[u], outputs=[Output("delay_out", x_next)])
+        .loop()
+        .build()
+    )
+    result = model({"delay_u": np.zeros((1, 5, 1, 1), dtype=np.float32)})
+    np.testing.assert_allclose(
+        to_numpy(result["delay_out"]).ravel(), [0.5, 0.0, -0.5, -0.75, -0.75]
+    )
+    with pytest.raises(ValueError, match="evaluates the rate inside the step"):
+        Integrate(dt=0.5, method=IntegrationMethod.HEUN, state=x)
+
+
+def test_a_time_step_read_from_the_data_advances_each_step_by_its_own():
+    rate, dt = Input("dt_stream_rate", tw=1), Input("dt_stream_dt", tw=1)
+    p, v = Input("dt_stream_p", tw=1), Input("dt_stream_v", tw=1)
+    method = IntegrationMethod.RUNGE_KUTTA_4
+    p_next = Integrate(dt=dt, method=method, state=p)(v)
+    v_next = Integrate(dt=dt, method=method, state=v)(rate)
+    model = (
+        Modely(
+            "dt_stream",
+            inputs=[rate, dt, p, v],
+            outputs=[
+                Output("dt_stream_p_out", p_next),
+                Output("dt_stream_v_out", v_next),
+            ],
+        )
+        .loop()
+        .build()
+    )
+    steps = np.array([0.5, 0.25, 1.0], dtype=np.float32)
+    zeros = np.zeros((1, 3, 1, 1), dtype=np.float32)
+    result = model(
+        {
+            "dt_stream_rate": np.full((1, 3, 1, 1), 2.0, np.float32),
+            "dt_stream_dt": steps.reshape(1, 3, 1, 1),
+            "dt_stream_p": zeros,
+            "dt_stream_v": zeros,
+        }
+    )
+    # Constant acceleration 2: exact, v = 2 t and p = t**2 at the summed times.
+    times = np.cumsum(steps)
+    np.testing.assert_allclose(
+        to_numpy(result["dt_stream_v_out"]).ravel(), 2.0 * times, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        to_numpy(result["dt_stream_p_out"]).ravel(), times**2, rtol=1e-6
+    )
+
+
+def test_methods_mix_in_a_rollout_when_euler_reads_the_others():
+    # The position integrates the velocity by Euler: it reads its start value,
+    # as it would alone, while the velocity takes its four stages.
+    force, p, v = (Input(f"mix_{name}", tw=1) for name in ("force", "p", "v"))
+    p_next = Integrate(dt=0.5, state=p)(v)
+    v_next = Integrate(dt=0.5, method=IntegrationMethod.RUNGE_KUTTA_4, state=v)(
+        force / 2.0
+    )
+    model = (
+        Modely(
+            "mix",
+            inputs=[force, p, v],
+            outputs=[Output("mix_p_out", p_next), Output("mix_v_out", v_next)],
+        )
+        .loop()
+        .build()
+    )
+    zeros = np.zeros((1, 4, 1, 1), dtype=np.float32)
+    result = model({"mix_force": zeros + 4.0, "mix_p": zeros, "mix_v": zeros})
+    np.testing.assert_allclose(to_numpy(result["mix_v_out"]).ravel(), [1, 2, 3, 4])
+    np.testing.assert_allclose(to_numpy(result["mix_p_out"]).ravel(), [0, 0.5, 1.5, 3])
+
+
+def _mass(name, p_method=IntegrationMethod.RUNGE_KUTTA_4, p_rate=None, dt=0.5):
+    force, p, v = (Input(f"{name}_{n}", tw=1) for n in ("force", "p", "v"))
+    v_next = Integrate(dt=0.5, method=IntegrationMethod.RUNGE_KUTTA_4, state=v)(
+        force / 2.0
+    )
+    rate = v if p_rate is None else p_rate(v, v_next)
+    p_next = Integrate(dt=dt, method=p_method, state=p)(rate)
+    return [force, p, v], p_next, v_next
+
+
+def test_a_rollout_refuses_states_that_cannot_advance_together():
+    def rollout(name, inputs, outputs):
+        return Modely(name, inputs=inputs, outputs=outputs).loop()
+
+    inputs, p_next, v_next = _mass("bad_dt", dt=0.1)
+    with pytest.raises(ValueError, match="the same dt"):
+        rollout(
+            "bad_dt", inputs, [Output("bad_dt_p", p_next), Output("bad_dt_v", v_next)]
+        )
+
+    inputs, p_next, v_next = _mass("bad_read", p_rate=lambda v, v_next: v_next)
+    with pytest.raises(
+        ValueError, match="Integrate of 'bad_read_p' reads the result of the Integrate"
+    ) as error:
+        rollout("bad_read", inputs, [Output("bad_read_p", p_next)])
+    assert "exists only once every stage is computed" in str(error.value)
+    assert "integrate 'bad_read_v' by IntegrationMethod.EULER" in str(error.value)
+
+    inputs, p_next, v_next = _mass("bad_twice")
+    with pytest.raises(ValueError, match="given as 2 outputs"):
+        rollout(
+            "bad_twice",
+            inputs,
+            [
+                Output("bad_twice_p", p_next),
+                Output("bad_twice_v", v_next),
+                Output("bad_twice_v_again", v_next),
+            ],
+        )
+
+    inputs, p_next, v_next = _mass("bad_mix", p_method=IntegrationMethod.HEUN)
+    with pytest.raises(ValueError, match="keeps its value at the start of the step"):
+        rollout(
+            "bad_mix",
+            inputs,
+            [Output("bad_mix_p", p_next), Output("bad_mix_v", v_next)],
+        )
+
+    x = Input("bad_dt_state_x", tw=1)
+    x_next = Integrate(dt=x, method=IntegrationMethod.HEUN, state=x)(-1.0 * x)
+    with pytest.raises(ValueError, match="computed from the integrated state"):
+        rollout("bad_dt_state", [x], [Output("bad_dt_state_out", x_next)])
+    # Euler evaluates the step once: nothing moves while dt is read.
+    y = Input("euler_dt_state_y", tw=1)
+    y_next = Integrate(dt=y, state=y)(-1.0 * y)
+    rollout("euler_dt_state", [y], [Output("euler_dt_state_out", y_next)])
+
+
+def test_a_model_of_one_step_refuses_a_method_of_several_stages(tmp_path):
+    x = Input("one_step_rk_x", tw=1)
+    x_next = Integrate(dt=0.5, method=IntegrationMethod.HEUN, state=x)(-1.0 * x)
+    model = Modely(
+        "one_step_rk", inputs=[x], outputs=[Output("one_step_rk_out", x_next)]
+    ).build()
+    with pytest.raises(ValueError, match="needs the stages of a rollout"):
+        model({"one_step_rk_x": np.ones((1, 1, 1), np.float32)})
+    with pytest.raises(ValueError, match="needs the stages of a rollout"):
+        model.export_keras(tmp_path, "one_step_rk")
+
+
+def test_a_loop_in_the_body_runs_again_at_every_stage():
+    # The inner Loop halves x three times, so the rate is -x + x/8 = -0.875 x:
+    # one step of Runge-Kutta 4 multiplies x by its polynomial of z = -0.875 dt.
+    y = Input("nested_y", tw=1)
+    inner = Modely(
+        "nested_halve",
+        inputs=[y],
+        outputs=[Output("nested_y_next", y.feedback(0.5 * y))],
+    )
+    x = Input("nested_x", tw=1)
+    eighth = Loop(f=inner, init={y: x}, seq=3, collect=False)()
+    x_next = Integrate(dt=0.5, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(
+        -1.0 * x + eighth
+    )
+    model = (
+        Modely("nested", inputs=[x], outputs=[Output("nested_out", x_next)])
+        .loop()
+        .build()
+    )
+    start = np.zeros((1, 4, 1, 1), np.float32)
+    start[:, 0] = 1.0
+    z = -0.875 * 0.5
+    factor = 1 + z + z**2 / 2 + z**3 / 6 + z**4 / 24
+    np.testing.assert_allclose(
+        to_numpy(model({"nested_x": start})["nested_out"]).ravel(),
+        factor ** np.arange(1, 5),
+        rtol=1e-6,
+    )

@@ -169,7 +169,7 @@ We use:
   ```python
   class IntegrationMethod(StrEnum):
       EULER = "euler"
-      TRAPEZOIDAL = "trapezoidal"
+      HEUN = "heun"
 
   def __init__(self, method: IntegrationMethod | str = IntegrationMethod.EULER):
       self._method = IntegrationMethod(method)  # an unknown name fails here

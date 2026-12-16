@@ -26,6 +26,12 @@ from nnodely.core.shape import (
     transpose,
 )
 from nnodely.core.stream import Stream, _object_repr
+from nnodely.layers.calculus import (
+    IntegrationMethod,
+    _check_integration,
+    _integrated_solver,
+    _integration_step,
+)
 from nnodely.layers.input import Input
 from nnodely.layers.output import Output
 
@@ -58,6 +64,11 @@ class LoopImpl(keras.layers.Layer):
     TensorFlow, ONNX holds it as a ``Loop`` node.
     The carry holds every body output followed by one window per shifted
     feedback state.
+
+    A state integrated by a method, ``integration_methods`` naming it,
+    advances by the stages of that method, in ``integration_substeps``
+    substeps: the body is evaluated again at each stage after the first, see
+    ``_integrate``.
     """
 
     def __init__(
@@ -77,6 +88,8 @@ class LoopImpl(keras.layers.Layer):
         horizon_index: int | None = None,
         primary_output_index: int = 0,
         return_all_outputs: bool = False,
+        integration_methods: tuple[str | None, ...] = (),
+        integration_substeps: tuple[int | None, ...] = (),
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -103,6 +116,23 @@ class LoopImpl(keras.layers.Layer):
         self.output_indices = {
             name: index for index, name in enumerate(self.model_output_names)
         }
+        # The method and the substeps of every feedback state, None for one
+        # that is not integrated. The states of one method and substeps
+        # advance together.
+        self.integration_methods = tuple(integration_methods)
+        self.integration_substeps = tuple(integration_substeps) or tuple(
+            None if method is None else 1 for method in self.integration_methods
+        )
+        groups: dict[tuple[str, int], list[int]] = {}
+        for index, (method, substeps) in enumerate(
+            zip(self.integration_methods, self.integration_substeps)
+        ):
+            if method is not None:
+                groups.setdefault((method, int(substeps or 1)), []).append(index)
+        self._stage_groups = [
+            (IntegrationMethod(method), substeps, members)
+            for (method, substeps), members in groups.items()
+        ]
 
     # ------------------------------------------------------------------
     # Tensor helpers
@@ -314,7 +344,11 @@ class LoopImpl(keras.layers.Layer):
             for slot, index in enumerate(shifted):
                 step_windows[index] = carry[output_count + slot]
 
-            step_outputs = compute(step_states, step_windows, x_step)
+            step_outputs = self._integrate(
+                compute(step_states, step_windows, x_step),
+                step_states,
+                lambda states: compute(states, step_windows, x_step),
+            )
             return step_outputs + tuple(
                 self._shift_window(
                     step_windows[index],
@@ -336,6 +370,38 @@ class LoopImpl(keras.layers.Layer):
         if self.return_all_outputs:
             return results
         return results[self.primary_output_index]
+
+    def _integrate(self, outputs, states, evaluate):
+        """``outputs``, the body evaluated at the start of the step, with
+        every integrated state advanced by the stages of its method instead,
+        in every substep: ``evaluate(states)`` evaluates the body again, at
+        every stage after the first. The other states keep their value at
+        the start of the step meanwhile."""
+        outputs = list(outputs)
+        for method, substeps, members in self._stage_groups:
+            slots = [
+                self.output_indices[self.feedback_output_names[index]]
+                for index in members
+            ]
+
+            def euler_update(stage, members=members, slots=slots):
+                staged = list(states)
+                for index, value in zip(members, stage):
+                    staged[index] = value
+                updates = evaluate(staged)
+                return [updates[slot] for slot in slots]
+
+            advanced = [states[index] for index in members]
+            first = [outputs[slot] for slot in slots]
+            for substep in range(substeps):
+                if substep:
+                    first = euler_update(advanced)
+                advanced = _integration_step(
+                    method, advanced, first, euler_update, 1.0 / substeps
+                )
+            for slot, value in zip(slots, advanced):
+                outputs[slot] = value
+        return tuple(outputs)
 
     def _rollout(self, step, init_carry, xs, horizon, output_count):
         """Run ``step`` ``horizon`` times through a backend loop primitive.
@@ -424,6 +490,8 @@ class LoopImpl(keras.layers.Layer):
                 "horizon_index": self.horizon_index,
                 "primary_output_index": self.primary_output_index,
                 "return_all_outputs": self.return_all_outputs,
+                "integration_methods": self.integration_methods,
+                "integration_substeps": self.integration_substeps,
             }
         )
         return config
@@ -492,6 +560,12 @@ def _inlined_inputs(scope: _Scope) -> dict[int, Input]:
     for call in scope.calls.values():
         found.update(_inlined_inputs(call))
     return found
+
+
+def _update_of(state: Input, output: Output) -> Stream:
+    """The stream ``state`` is fed back with: its own feedback, or the stream
+    of the output a Loop's ``feedback`` maps it to."""
+    return output._preds[0] if state._update is None else state._update  # type: ignore[return-value]
 
 
 class _Step:
@@ -663,6 +737,13 @@ class _Step:
                 f"(model.inputs[{unlisted[0]!r}] of the model that reads them), or "
                 "feed them back with x.feedback(stream)."
             )
+
+        _check_integration(
+            [(state, _update_of(state, output)) for state, output in pairs],
+            _toposort(body_outputs),
+            lambda first, second: self.key(first) == self.key(second),
+            who,
+        )
 
         fits = (
             not renamed
@@ -912,7 +993,6 @@ class Loop(Layer):
     --------
     Modely.loop : The rollout of a model declared one step at a time.
     Input.feedback : Feeds an Input back with its next value.
-    Ode : One step of an ODE, a body to roll out.
     Integrate : An integral that keeps its state in the body.
     SeqSelect : One step of a trajectory.
 
@@ -1185,6 +1265,10 @@ class Loop(Layer):
             }.values()
         )
         self._feedback_shift_axes = self._resolve_feedback(step.pairs)
+        self._integration_solvers = [
+            _integrated_solver(node, _update_of(node, output))
+            for node, output in step.pairs
+        ]
         self._length = None if seq is None else int(seq)
         self._collect = bool(collect)
         # The outputs of f; with more than one, the loop is all of them, and
@@ -1693,6 +1777,14 @@ class Loop(Layer):
             horizon_index=self._horizon_index,
             primary_output_index=model._outputs.index(self._returns[0]),
             return_all_outputs=self._return_all_outputs,
+            integration_methods=tuple(
+                None if solver is None else solver[0].value
+                for solver in self._integration_solvers
+            ),
+            integration_substeps=tuple(
+                None if solver is None else solver[1]
+                for solver in self._integration_solvers
+            ),
             name=self.name,
         )
 
