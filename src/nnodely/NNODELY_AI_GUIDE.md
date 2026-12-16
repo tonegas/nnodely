@@ -31,7 +31,7 @@ Use this order:
 7. **Per-objective weights:** `minimize(..., gain=0.5)` weighs an objective in the total loss; its logged loss stays unweighted [verified].
 8. **Numbers as targets:** `target=0` and `target=0.0` are the same; a number becomes a one-sample `Constant`, broadcast to the source's shape [verified]. A target read from data must have exactly the source's shape.
 9. **Names are keys, not identities.** Input and Output names must be unique within a model: they are the keys of data dicts, results and history. Layer names do not decide weight sharing: two layer objects are two layers with their own weights, even when created with the **same explicit `name=`**; Keras then receives them as `twin` and `twin_2` [verified]. Pass `name=` to name a layer and the weights it makes (`<name>_kernel` in `model.parameters`). Auto names are `Linear1`, `Fir2`, ... from a global counter that skips names in use. **Name tags** [verified]: nothing keeps two objects from sharing a name (two layers named alike, a block and its caller, two copies of a loaded model, auto names of models made in two sessions). Every call taking a name (`parameters[...]`, `models[...]`, `inputs[...]`, `outputs[...]`, `minimizers[...]`, the `minimize` sides, `freeze` / `unfreeze`, Loop feedback and call keys) looks it up among the objects the graph reaches, in order (the model's own, then the models it calls, breadth first): a name one object carries picks it; one several carry raises `ValueError` listing them with their index (`... at indices [0, 2]: [0] k in 'outer'; [2] k in 'inner'`). **An item is picked by its name or by its index, never both**: every table of a model (`parameters`, `models`, `inputs`, `outputs`, `minimizers`) prints an `idx` column first (for `parameters` it runs on across the per-model sections), and `model.parameters[2]` picks the item of that row; a tuple key (`parameters["k", 0]`) raises `TypeError`. **Renaming** one, `obj.name = "new_name"`, gives each its own (`model.parameters[2].name = "k_inner"`). `freeze` / `unfreeze` take names only and raise like every other call, listing `(parameters[i])` / `(models[j])`: freeze one of several by itself, `model.parameters[2].freeze()`; `minimize` takes a stream or its name: pass the stream itself when its name is ambiguous. An index out of range raises `IndexError`, an unknown name `KeyError` (`ValueError` for `freeze`). Indices are the same after save/load. Inside nnodely objects are used, never names: two calls of one block, or a stream named like an output, are minimized apart; **anything can be renamed** at any time and is still found: a Parameter or model is picked, frozen and saved under its new name, an Input is read from the data by its new name and an output returned under it (a built model records the Keras key of every Input and output, its name at build, and maps the current names onto them), a Loop body keeps rolling out, a `Gradient` follows its `wrt`; a minimizer is renamed like any object, `model.minimizers["fit"].name = "track"`, and removed by its row, `model.minimizers["fit"].remove()` (an unknown name raises, as in every table; a row set after its removal raises) [verified]. `train()`, `validate()`, `DataLoader`, `export_keras` and `export_onnx` use the names of the build: after renaming an Input or output they raise ("build it again to use them") until `build()`, before writing any file [verified]. The inputs of a `model.loop()` rollout are its own objects, rolled out from the step's: rename `sim.inputs["x"]` for its data key. For Inputs the name is the data key. Input and Output names stay one per model (the data keys): two Inputs of one name raise at build; renamed alike after the build, running the model on data (`model(...)`, `train`, `validate`, `DataLoader`) raises "reads several Inputs named [...]" until one is renamed. `save` refuses two Inputs of one name, as build does: a loaded model is built [verified]. A block whose declared inputs share a name is called with a list, paired by position (a dict keyed by that name raises "several inputs named"). A layer's kept state (`<name>_<signal>`) named like another Input of the model takes a free name, `<name>_<signal>_2`. Every name nnodely makes unique (Keras layers, kept states, Loop copies, saved folders, HTML pages) takes the first free `_2`, `_3`, ... [verified]. Node classes are saved with their module (`nnodely.layers.trigonometric.Sin`), so a user class named like a nnodely one never replaces it on load; a class saved by its bare name loads when one class has it.
-10. **Weight sharing means reusing the same layer object:** `lin = Linear(features=4)`, then `lin([a])` and `lin([b])` share weights. A `Linear(...)` created *inside* a function that runs several times (for example the `f` of `Ode`, which runs once per RK stage) creates new weights on every call. Create weight-bearing layers and `Parameter`s outside `f` and call them inside.
+10. **Weight sharing means reusing the same layer object:** `lin = Linear(features=4)`, then `lin([a])` and `lin([b])` share weights. A `Linear(...)` created *inside* a function that runs several times creates new weights on every call. Create weight-bearing layers and `Parameter`s outside it and call them inside.
 11. **Body models** passed to `Loop` keep their own objectives to themselves: the outer model neither trains them nor needs their target inputs [verified]. Put the objectives on the outer model.
 12. **Inference reads only what the outputs need:** `model(data)` takes the Inputs its outputs read (`required` in the `flags` column of `print(model.inputs)`), keyed by name or by the Input itself, or as a list of one array per declared input in the order of `inputs`, or, with one declared input, its array alone. Target-only Inputs can be left out of a dict and extra keys are ignored [verified]. A name is resolved as `model.inputs[name]` resolves it: a name several Inputs carry raises `ValueError` listing them, and an Input of another model raises; keyed by the Input objects, two Inputs renamed alike are told apart [verified]. A missing needed input raises `ValueError` naming it.
 13. **`validate()` scores every objective as training does**, including residual (`target=None`) and number targets: its loss is `train()`'s `val_loss_<name>`, its metrics are per channel and leave padded rollout steps out (§13) [verified].
@@ -48,7 +48,7 @@ Use this order:
 24. **Inference arrays are always batched:** `(batch, *seq, tw, *dim)`, a batch of 1 for one sample; an Input without a window is `(batch, *dim)`. `x.shape` gives the per-sample shape, as declared. Each array is laid out exactly so, or the call raises `ValueError` ("takes shape (batch, ...)"): no axis of size 1 is added or dropped, an unbatched array is refused [verified]. A value without a shape (a list, a scalar) raises it too. `loader[i]` has no batch axis: pass `{k: v[None] for k, v in loader[i].items()}`, or `loader.as_dict()` for every sample.
 25. **`x.feedback(stream)` feeds an Input back, and only a `Loop` or `model.loop()` applies it** (§10.1, §10.2). `stream` is one sample of `x` (its dim and sequence, `T=1`; no window for an Input without one) and is returned: `x_next = x.feedback(IntegrateStep(dt=dt)(x, v_next))`. Inside the step `x` holds the value at the end of the previous step. A state is **declared or hidden**, else the model that reads it raises when declared ("The fed-back ones, [...], are states") [verified]. Declared among the model's `inputs`, it is an input: its initial value is given where the feedback is applied, `Loop(init={x: x0})`, the data of `x` in a `model.loop()` rollout (zero where the data leaves it out), the stream a call gives a block; built as a `Modely`, the same graph is the one-step model and it is read from data [verified]. Hidden, `x.feedback(stream, init=x0, hidden=True)`, it is the model's own memory: it cannot be declared ("declares the hidden states"), the data does not seed it, and it starts from `init` (a number, a `Parameter` for a trainable initial state, a `Constant`, or a declared Input whose first step is read; zero without one) in every rollout and every call of its model, and a `Modely` reads `init` in its place [verified]. `init` without `hidden=True` raises ("only a hidden state takes an init"). A hidden state keeps the name it is given: named like another Input of the model, the build raises ("and one is a hidden state"), where the state of a layer takes a free name (rule 9) [verified]. `Integrate`, `Derivative` and `Buffer` feed back hidden Inputs of their own, which a `Loop` or `model.loop()` finds; their `init` is the only initial value of that state, and one that is an Input is declared among the `inputs` of the model that holds the layer (§7); built as a `Modely`, these start from it (zero without one), as at the first step of a loop, and are never read from data [verified]. There is no `x.close(...)`, and no `callback=` on `Loop`: the name is `feedback` everywhere.
 26. **A layer is applied by calling it on streams.** A layer object used as a stream itself (`b + Exp()`, `Output("y", Sin())`) reads nothing, and raises `ValueError` ("was never called on a stream") [verified]: write `Exp()(b)` or `Exp(b)`. A layer is called on streams only: an array or a number raises `TypeError` ("is called on streams, got ndarray"); a number enters the graph as a `Constant`. `Fir` and `Linear` read one stream; given several they raise ("reads one stream, got 2"): join them first with `Concatenate` or `TimeConcatenate`; given none, "got none".
-27. **Closed option sets are `StrEnum`s, and a member is its string** [verified]: `IntegrateStep`/`Integrate(method=)` `IntegrationMethod` (EULER, RECTANGULAR, TRAPEZOIDAL), `Ode(method=)` `OdeMethod` (EULER, MIDPOINT, HEUN, RK4), `Interpolation(mode=)` `InterpolationMode` (LINEAR, POLYNOMIAL; any case), `Fuzzify(function=)` `MembershipName` (TRIANGULAR, RECTANGULAR, GAUSSIAN; any case, or the class), `EquationLearner(functions=)` `EquationFunction` (SIN, MULTIPLY, LEAKY_RELU, ...: every named function; any case), `DataLoader(on_short=)` `OnShort` (ERROR, SKIP). Each is defined in the module that uses it and exported by `nnodely`; `method="trapezoidal"` and `method=IntegrationMethod.TRAPEZOIDAL` are the same, resolved where the option enters (an unknown name raises there, listing the values; `on_short` too, which was not checked before). Configs, saved files, reprs and messages hold the plain string, so the save format is unchanged. Open sets stay plain strings (Keras optimizer, loss, initializer names), and so do words among numbers: `seq=-1` / `"dyn"`, `seq_length="full"`, `save(weights="all")`.
+27. **Closed option sets are `StrEnum`s, and a member is its string** [verified]: `IntegrateStep`/`Integrate(method=)` `IntegrationMethod` (EULER, HEUN, BOGACKI_SHAMPINE, RUNGE_KUTTA_4, DORMAND_PRINCE_5), `Interpolation(mode=)` `InterpolationMode` (LINEAR, POLYNOMIAL; any case), `Fuzzify(function=)` `MembershipName` (TRIANGULAR, RECTANGULAR, GAUSSIAN; any case, or the class), `EquationLearner(functions=)` `EquationFunction` (SIN, MULTIPLY, LEAKY_RELU, ...: every named function; any case), `DataLoader(on_short=)` `OnShort` (ERROR, SKIP). Each is defined in the module that uses it and exported by `nnodely`; `method="heun"` and `method=IntegrationMethod.HEUN` are the same, resolved where the option enters (an unknown name raises there, listing the values; `on_short` too, which was not checked before). Configs, saved files, reprs and messages hold the plain string, so the save format is unchanged. Open sets stay plain strings (Keras optimizer, loss, initializer names), and so do words among numbers: `seq=-1` / `"dyn"`, `seq_length="full"`, `save(weights="all")`.
 
 ---
 
@@ -72,11 +72,11 @@ Use this order:
 | `du/dx` exact (PINN residual, Sobolev) | `Gradient(order=1, wrt=x_input)(u)` |
 | `dx/dt` from a sampled window | `DerivativeStep(dt=dt)(init, x)`, `x` with `tw=n`; `d2x/dt2` applies it twice |
 | `dx/dt` step by step, in a model declared one step at a time | `Derivative(dt=dt, init=x0)(x)` with `x = Input("x", tw=1)`, in a `model.loop()` rollout: the inverse of `Integrate` |
-| `∫ rate dt` over a window / one Euler state update | `IntegrateStep(method="euler", dt=dt)(state, rate)` |
-| `∫ rate dt` step by step (one rate sample per step) | `Integrate(method="euler", dt=dt, init=x0)(rate)` with `rate = Input("rate", tw=1)`, in a `model.loop()` rollout |
+| `∫ rate dt` over a window / one Euler state update | `IntegrateStep(dt=dt)(state, rate)` |
+| `∫ rate dt` step by step (one rate sample per step) | `Integrate(dt=dt, init=x0)(rate)` with `rate = Input("rate", tw=1)`, in a `model.loop()` rollout |
+| `dx/dt = f(x, u, θ)` by an explicit Runge-Kutta method | `x = Input("x", tw=1)`, `x_next = Integrate(dt=dt, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(f_of_x)`, one `Integrate` per state, in `model.loop()` or a `Loop` (§11.2b) |
 | A state `x[k]` computed from `x[k-1]`; several coupled states | `x = Input("x", tw=1)`, `x_next = x.feedback(<stream of x and the others>)` (`x` declared, or `hidden=True`), rolled out with `model.loop()` (§10.2), or with `Loop(f=step)` (§10.1) |
 | The last n values of a signal computed step by step (a controller's commands read by a plant) | `Buffer(tw=n)(u)`, in a `model.loop()` rollout |
-| One explicit RK step of `dx/dt = f(x, u, θ)` | `Ode(f, [states], dt, method="rk4", args=(...))` |
 | Multi-step / simulation-error training | `model.loop()` (states declared one step at a time) or `Loop` (a body rolled out over a sequence) |
 | Physical law as a soft constraint | `model.minimize("law", residual_stream)` (no target) |
 | Reuse a trained sub-model | `sub_model([stream_a, stream_b])` or `sub_model({a: stream_a, "b": stream_b})` (composition) |
@@ -159,7 +159,7 @@ from nnodely import (
     TimeSelect, TimeRange, TimeConcatenate, TimeReverse,
     SeqSelect, SeqRange, SeqConcatenate, SeqStack, SeqReverse,
     # calculus / recurrence
-    Gradient, DerivativeStep, Derivative, Integrate, IntegrateStep, Ode, Loop, Buffer,
+    Gradient, DerivativeStep, Derivative, Integrate, IntegrateStep, Loop, Buffer,
     # activations
     ReLU, LeakyReLU, ELU, PReLU, Sigmoid, Tanh, Softmax, Swish, GELU, Softplus,
     # math
@@ -167,7 +167,7 @@ from nnodely import (
     Exp, Log, Log10, Log2, Sqrt, Square, Abs, Floor, Ceil, Round,
     Deg2Rad, Rad2Deg, Sign, Negative, Clamp, Maximum, Minimum,
     # option enums (StrEnum: a member or its string, rule 27)
-    IntegrationMethod, OdeMethod, InterpolationMode, MembershipName,
+    IntegrationMethod, InterpolationMode, MembershipName,
     EquationFunction, OnShort,
 )
 # Not exported at top level:
@@ -273,7 +273,7 @@ Legend: **in → out** gives semantic shapes `(*seq, tw, *dim)`. `d` = dim, `S` 
 The `Time*` layers act on the window, `T`, of which a stream has one: they take no `axis` and keep it, but for `TimeSelect(keep_tw=False)`, which drops it. The `Seq*` layers act on a sequence axis, their `axis` counted **outermost first**: `0`, the default, is the rollout of the outermost (last applied) `Loop`. On `s` with `S=(3, 5), T=1` [verified]: `SeqSelect(-1)` → `S=(5,), T=1`, `SeqSelect(0, axis=1)` → `S=(3,), T=1`, `SeqRange(1, 3)` → `S=(2, 5), T=1`, `SeqRange(1, 3, axis=1)` → `S=(3, 2), T=1`, `SeqRange(1, 2)` → `S=(5,), T=1`, `SeqStack()([s, s])` → `S=(2, 3, 5), T=1`, `SeqStack(axis=-1)([s, s])` → `S=(3, 5, 2), T=1`, `SeqConcatenate()([s, s])` → `S=(6, 5), T=1`, `TimeConcatenate()([s, s])` → `S=(3, 5), T=2`. A selected sample, `T=1`, does not broadcast along a longer window: `w - TimeSelect(-1)(w)` raises; without its window it does: `w - TimeSelect(-1, keep_tw=False)(w)` subtracts the newest sample from each. `SeqSelect(-1)` on a collected trajectory gives a stream that a `Loop` can feed back into an input without that sequence axis. There is no layer that reshapes or transposes. Write a custom layer (§16) if one is needed.
 
 ### 6.6 Calculus and recurrence
-See §10 (`Modely.loop` and `Input.feedback`, `Buffer`, `Loop`) and §11 (`Gradient`, `DerivativeStep`, `Derivative`, `IntegrateStep`, `Integrate`, `Ode`).
+See §10 (`Modely.loop` and `Input.feedback`, `Buffer`, `Loop`) and §11 (`Gradient`, `DerivativeStep`, `Derivative`, `IntegrateStep`, `Integrate`).
 
 ---
 
@@ -368,7 +368,7 @@ Reproducibility: call `set_seed(int)` before creating layers and data. It seeds 
 |---|---|
 | A model declared one step at a time: states as Inputs fed back with their next value, coupled states, blocks with states of their own, every output a trajectory | `model.loop()` with `x.feedback(...)` (§10.2) |
 | Simulation-error training over whole trajectories, returning every step; exogenous inputs change per step | `Loop` (recommended) |
-| Several states integrated physically at each step | `Ode` step as the body of `Loop` |
+| Several states integrated physically at each step | `Integrate(dt=dt, method=..., state=x)(rate)` per state, in `model.loop()` or the body of a `Loop` (§11.2b) |
 
 ### 10.1 `Loop(f, feedback=None, init=None, name=None, seq=None, collect=True)(inputs=None)`
 - `f`: the body `Modely` (built automatically if needed). Its own objectives are ignored (§1.11).
@@ -422,31 +422,25 @@ msd = Modely("msd", inputs=[F, x], outputs=[Output("x", x_next)]).loop()
 - **`DerivativeStep`, with respect to time** (`dt: float`, as in `IntegrateStep`): a causal finite difference along the stream's window that **keeps the window length**; the sequence is kept. A one-sample window is one step, `(x - init)/dt`.
   - `init`, **the first argument of the call**, `DerivativeStep(dt=dt)(init, x)`, is the sample(s) just before the window: a stream of 1 sample (reused for each) or `poly_order` samples, its dim a scalar or the stream's, its sequence none or the stream's [verified]; or a number. Called on `x` alone, it is zero.
   - `poly_order` (a positive integer, default 1) is the order of the backward difference: the slope of the polynomial through the `poly_order + 1` newest samples, exact on a polynomial of that degree [verified]. 1 is `(x[i] - x[i-1])/dt`, 2 `(3x[i] - 4x[i-1] + x[i-2])/(2dt)`, 3 `(11x[i] - 18x[i-1] + 9x[i-2] - 2x[i-3])/(6dt)`. Each order more reads one more sample and takes a power of `dt` off the error, but multiplies the noise of measured signals more: 1.4/dt, 2.5/dt, 3.8/dt for 1, 2, 3. No stencil smooths: filter a noisy signal before differentiating it.
-  - With `poly_order=1` it is the exact inverse of `IntegrateStep(method="euler")` with the same `init`: `IntegrateStep(dt=dt)(x0, DerivativeStep(dt=dt)(x0, x))` is `x`; a higher order is not inverted.
+  - With `poly_order=1` it is the exact inverse of `IntegrateStep` (Euler) with the same `init`: `IntegrateStep(dt=dt)(x0, DerivativeStep(dt=dt)(x0, x))` is `x`; a higher order is not inverted.
 - **`Derivative`, with respect to time, one step at a time in a `model.loop()` rollout** (§10.2): `DerivativeStep`'s stencil across the steps. The signal is one sample of a step, `T=1` (`x = Input("x", tw=1)`, a sequence kept); the `poly_order` samples before it are a hidden Input, `<name>_<signal>` (`Derivative3_x`), fed back with the signal, which the rollout or the `Loop` feeds back with its other fed-back Inputs, with no `Loop` of its own. The result, named after the block (`Derivative(name="v")(x).name == "v"`), is the derivative at this step [verified]. A signal without a window ("has none") or with a longer one ("one sample per step") raises [verified]. The same samples give the same values as `DerivativeStep` on a window. Built as a `Modely`, the past samples are its `init` (zero without one), never read from data.
   - `init` is the value just before the first step, and the only one the state can have: one sample (reused for every sample of history a longer stencil reads) or the `poly_order` samples it reads, oldest first, along its window; its dim a scalar or the signal's, its sequence none or the signal's; a number, a `Parameter` / `Constant`, an `Input` (its first step), or `None` (zero: a signal at rest before the start). It is checked when the block is created (`TypeError` for anything else), as for `Integrate` and `Buffer`.
   - In a `model.loop()` rollout, `Integrate(dt=dt, init=x0)(Derivative(dt=dt, init=x0)(x))` is `x` (the default `poly_order=1`) [verified]. `DerivativeStep` on one sample per step is not this derivative: each step is a one-sample window, `(x_k - init)/dt`.
 
-### 11.2 `IntegrateStep(method="euler", dt=1.0, name=None)(init, rate)` (or `(rate)`)
-- `method` is `"euler"` / `"rectangular"` (y[i] = y[i-1] + dt·r[i]) or `"trapezoidal"` (y[i] = y[i-1] + dt/2·(r[i-1] + r[i])). Only `"euler"` is also an `Ode` method (`Ode` takes `euler`, `midpoint`, `heun`, `rk4`; `"trapezoidal"` raises there). It integrates along the window and preserves its length. Called on what comes before the window, then the rate: `init`, **the first argument of the call**, is the value just before the window; for `"trapezoidal"`, `IntegrateStep(method="trapezoidal", dt=dt)(init, init_rate, rate)`, `init_rate` is the rate before the window, which the first trapezoid averages with `r[0]`. Each is a stream of one sample (dim a scalar or the rate's, sequence none or the rate's) [verified], or a number or another value without a window; left out, it is 0 (a rate at rest before the window: `y[0] = init + dt/2·r[0]`). A stream without a window read from data raises. Too many arguments raise `TypeError` naming the ones accepted (`euler` takes no `init_rate`).
-- On a one-sample window it is exactly one state update: `IntegrateStep(dt=dt)(v, a)` = `v + dt*a`; `IntegrateStep(method="trapezoidal", dt=dt)(v, a_prev, a)` = `v + dt/2*(a_prev + a)`, so a hand-written trapezoid feeds back `a_prev` too (`a_prev.feedback(a)`) [verified].
+### 11.2 `IntegrateStep(dt=1.0, method=IntegrationMethod.EULER, name=None)(init, rate)` (or `(rate)`)
+- Euler along the window, keeping its length: y[i] = y[i-1] + dt·r[i]. `init`, **the first argument of the call**, is the value just before the window: a stream of one sample (dim a scalar or the rate's, sequence none or the rate's) [verified], or a number or another value without a window; left out, it is 0. A stream without a window read from data raises. A third argument raises `TypeError` naming the ones accepted.
+- `dt` is a positive number, or a stream of one sample and one feature (an `Input` read from data, a `Parameter`), which multiplies every sample [verified].
+- On a one-sample window it is exactly one state update: `IntegrateStep(dt=dt)(v, a)` = `v + dt*a`.
 - On an n-sample window it returns the whole running integral in one pass, with no rollout needed: `x = IntegrateStep(dt=dt)(IntegrateStep(dt=dt)(a))` with `a = Input("a", tw=n)`.
+- The other methods (HEUN, BOGACKI_SHAMPINE, RUNGE_KUTTA_4, DORMAND_PRINCE_5) need the rate between the samples: on a window of more than one sample they raise ("by the Euler rule only"); on one sample they are the update of a state, whose stages a rollout runs (§11.2b).
 - The rate needs a window; a stream without one raises.
-- There is no rk4 or heun here; use `Ode` for those.
 
-### 11.2b `Integrate(dt=1.0, method="euler", init=None, init_rate=None, name=None)(rate)`: one step at a time, in a `model.loop()` rollout or a `Loop` body
-- `IntegrateStep`'s rules across the steps of a `model.loop()` rollout (§10.2): the rate is one sample of a step, `T=1` (`acc = Input("acc", tw=1)`, a sequence kept); the integral is a hidden Input, `<name>_<rate>` (`Integrate3_acc`), fed back with the result, and the trapezoid also keeps the rate of the previous step in `<name>_<rate>_rate`, both fed back by the rollout or the `Loop` with its other fed-back Inputs, with no `Loop` of its own. The result, named after the block, is the value at the end of the step: `y[k] = y[k-1] + dt*r[k]` (`"euler"`, `"rectangular"`) or `y[k-1] + dt/2*(r[k-1] + r[k])` (`"trapezoidal"`, with `r[-1] = init_rate`) [verified]. It is `IntegrateStep` called on the hidden Inputs, as `Derivative` is `DerivativeStep` on its past.
-- A rate without a window ("has none") or with a longer one (pointing to `IntegrateStep`) raises [verified]. Built as a `Modely`, the hidden Inputs are their inits (zero without one), never read from data.
-- `init` (the integral just before the first step) and `init_rate` (the rate before it, `"trapezoidal"` only; any other method raises) are each the only initial value of their hidden Input: a number, a `Parameter` / `Constant`, or an `Input` of one sample (dim a scalar or the rate's, sequence none or the rate's), whose first step is read; `None` is 0; for `init_rate`, a rate at rest before the start, so the first trapezoid is `init + dt/2*r[0]` [verified]. Checked when the block is created, as for `Derivative` and `Buffer`.
-- Chains: `position = Integrate(dt=dt, init=0.0)(Integrate(dt=dt, init=v0)(acc))` in `Modely(..., inputs=[acc, v0], ...).loop()`, `v0` read at its first step.
-
-### 11.3 `Ode(f, states, dt, method="rk4", args=())` (a function, not a class)
-- Advances the states by **one** explicit step. `method` is one of `euler`, `midpoint`, `heun`, `rk4`.
-- `f(*state_streams, *args)` must return one derivative stream per state, in order (a tuple or list, or a single stream when there is one state).
-- `states` is a list of streams (typically `x`) or a single stream. `dt` is a number or a stream (it can be a `Constant`, a `Parameter`, or read from data).
-- Returns a list of next-state streams (a single stream when a single state was given).
-- `f` is evaluated once per RK stage, building new nodes each time. Keep `Parameter`s and weight-bearing layers **outside** `f` (§1.10).
-- For a trajectory, wrap the `Ode` step in a body `Modely` and roll it out with `Loop`.
+### 11.2b `Integrate(dt=1.0, method=IntegrationMethod.EULER, init=None, state=None, hidden=False, name=None)(rate)`: one step at a time, in a `model.loop()` rollout or a `Loop` body
+- **Without `state`**: `IntegrateStep`'s rule across the steps of a rollout (§10.2). The rate is one sample of a step, `T=1` (`acc = Input("acc", tw=1)`, a sequence kept); the integral is a hidden Input, `<name>_<rate>` (`Integrate3_acc`), fed back with the result by the rollout or the `Loop`, with no `Loop` of its own. The result, named after the block, is the value at the end of the step: `y[k] = y[k-1] + dt*r[k]` [verified]. `init` (the integral before the first step) is a number, a `Parameter` / `Constant`, or an `Input` of one sample whose first step is read; `None` is 0. Built as a `Modely`, the hidden Input is its init, never read from data. Chains: `position = Integrate(dt=dt)(Integrate(dt=dt, init=v0)(acc))`.
+- **With `state=x`** (`x = Input("x", tw=1)`, created before the rate, which reads it): `Integrate` is `x.feedback(IntegrateStep(dt, method)(x, rate), init=init, hidden=hidden)` and returns the value at the end of the step. `hidden=False` (the default, as in `feedback`): `x` is declared among the inputs, read from the first step of its data or from the `init` of a `Loop`, and `init` raises. `hidden=True`: `x` starts from `init` (0 without one). One `Integrate` per state; a second call of the same object raises.
+- **Methods** (`IntegrationMethod`, Simulink ode1-ode5): EULER (order 1, 1 stage), HEUN (2, 2), BOGACKI_SHAMPINE (3, 3), RUNGE_KUTTA_4 (4, 4), DORMAND_PRINCE_5 (5, 6). The rollout evaluates the step once per stage, with the integrated states at the stage and every input and discrete state held at its value of the step (zero-order hold), and combines the rates; states integrated by one method advance together. With the rate held for the step (no `state`), every method gives the Euler result [verified].
+- **Rules** (each a `ValueError` naming what to do): every `Integrate` and `Derivative` of a rollout has the same `dt`, a number or one stream, which a method of several stages does not compute from an integrated state; the result of an `Integrate` of several stages is one `Output` and nothing else reads it (the rates read the state; by EULER any stream reads it); a rate integrated by a method of several stages reads no state integrated by another method (EULER may read the others); a state with `tw > 1` (a delay) is EULER only; a model of one step, not rolled out, refuses a method of several stages when called, validated, trained or exported. One-step training on measured states: `model.loop(seq=1)` (recipe R2) [verified].
+- Cost: a step evaluates the model once per stage, and keeps that many values for the gradient.
 
 ---
 
@@ -593,27 +587,29 @@ pred = model({k: v[None] for k, v in val[0].items()})["y_next"]   # shape (1, 1,
 
 ### R2. Gray-box parameter identification with an RK4 step (one-step objective)
 ```python
-from nnodely import Input, Modely, Ode, Output, Parameter, Sin, DataLoader, TimeSelect
+from nnodely import (DataLoader, Input, Integrate, IntegrationMethod, Modely, Output,
+                     Parameter, Sin)
 dt = 0.02
-# the current sample and the next one of each state, read as one window
-theta, omega, torque = Input("theta", tw=(1, 1)), Input("omega", tw=(1, 1)), Input("torque", tw=1)
-g_over_l = Parameter("g_over_l", value=10.0)     # initial guesses; defined OUTSIDE f
+theta, omega, torque = Input("theta", tw=1), Input("omega", tw=1), Input("torque", tw=1)
+g_over_l = Parameter("g_over_l", value=10.0)     # initial guesses
 damping = Parameter("damping", value=0.0)
-
-def pendulum(th_, om_, tq_):                     # returns d(theta)/dt, d(omega)/dt
-    return om_, tq_ - g_over_l * Sin()(th_) - damping * om_
-
-theta_next, omega_next = Ode(pendulum, [TimeSelect(0)(theta), TimeSelect(0)(omega)], dt=dt,
-                             method="rk4", args=(torque,))
-theta_out, omega_out = Output("theta_next", theta_next), Output("omega_next", omega_next)
-pend = Modely("pendulum", inputs=[theta, omega, torque], outputs=[theta_out, omega_out])
-pend.minimize("theta_err", theta_out, TimeSelect(-1)(theta))
-pend.minimize("omega_err", omega_out, TimeSelect(-1)(omega))
+rk4 = IntegrationMethod.RUNGE_KUTTA_4
+theta_next = Integrate(dt=dt, method=rk4, state=theta)(omega)
+omega_next = Integrate(dt=dt, method=rk4, state=omega)(
+    torque - g_over_l * Sin(theta) - damping * omega)
+# a rollout of one step: the states are read from the data at every sample
+pend = Modely("pendulum", inputs=[theta, omega, torque],
+              outputs=[Output("theta_next", theta_next), Output("omega_next", omega_next)]
+              ).loop(seq=1)
+pend.minimize("theta_err", "theta_next", Input("theta_meas", seq=1, tw=1))
+pend.minimize("omega_err", "omega_next", Input("omega_meas", seq=1, tw=1))
 pend.build()
-data = DataLoader(pend, source={"theta": th, "omega": om, "torque": tq})   # 1-D numpy arrays
-pend.train(data, epochs=40, batch_size=128, lr=5e-2, verbose=False)
+data = DataLoader(pend, source={"theta": th[:-1], "omega": om[:-1], "torque": tq[:-1],
+                                "theta_meas": th[1:], "omega_meas": om[1:]})   # 1-D arrays
+pend.train(data, epochs=60, batch_size=128, lr=5e-2, verbose=False)
 print(g_over_l.value, damping.value)
 ```
+`model.loop(seq=H)` with `H > 1` trains on the simulation error over `H` steps from the same declaration.
 
 ### R3. Multi-step (simulation-error) training with Loop
 ```python
@@ -638,7 +634,7 @@ data = DataLoader(sim, source={"s_seq": states[:-1], "f_seq": tq[:-1], "s_target
 sim.train(data, epochs=5, batch_size=32, lr=1e-2, verbose=False)
 # body weights are trained too; body(...) can now be used for one-step prediction
 ```
-To use a physical step inside the body, build the body from `Ode(...)` as in R2, feeding back both states (`feedback={"theta": "theta_next", "omega": "omega_next"}`, `init={"theta": th_seq, "omega": om_seq}` with `th_seq = Input("th_seq", seq=H, tw=1)`). For whole simulations of different lengths use Inputs with `seq=-1, tw=1`, `Loop(...)` and `DataLoader(..., seq_length="full")`.
+To use a physical step inside the body, build the body from `Integrate(..., state=)` as in R2: `Integrate` feeds the states back, so the `Loop` takes only their `init` (`init={"theta": th_seq, "omega": om_seq}` with `th_seq = Input("th_seq", seq=H, tw=1)`). For whole simulations of different lengths use Inputs with `seq=-1, tw=1`, `Loop(...)` and `DataLoader(..., seq_length="full")`.
 
 ### R4. Physics-informed network (Gradient w.r.t. an Input + residual)
 ```python
@@ -766,7 +762,7 @@ Rules:
 - [ ] Every Input is declared once with the window it needs (`tw=n` or `tw=(past, future)`, `tw=1` for one sample, none for a value without tw); parts of it are taken with `TimeSelect` / `TimeRange`. Sequences are declared with `Input(..., seq=, tw=)`.
 - [ ] The shape of every stream is written down (§3) as `(*seq, tw, *dim)`, `T=None` without a window. `Fir` returns one sample (`T=1`); `Linear` keeps the sequence and window and maps the whole dim; combined streams have the same sequence and window (or one has none) and equal or scalar dims, or dims one of which is the other with some axes left out.
 - [ ] Objectives are declared before `build()`, each with its own name. Targets are Inputs or parts of their windows, streams computed from data, numbers or `None`.
-- [ ] Physical constants are `Parameter(value=guess)` or `Constant`, created outside `Ode` functions.
+- [ ] Physical constants are `Parameter(value=guess)` or `Constant`.
 - [ ] `-stream` and `abs(stream)` work (`Negative`, `Abs`); there are no comparisons and no indexing on streams.
 - [ ] Objectives go on the outer model, not on `Loop` bodies. Loop targets are shifted one step from the seed window.
 - [ ] A model with fed-back Inputs (`x.feedback`, `Integrate`, `Derivative`, `Buffer`) is rolled out with `model.loop()`, whose model lists every Input the step reads, its states too unless they are hidden (`hidden=True`), or rolled out with `Loop(f=step)`, whose step declares them; its data carries the horizon (`seq_length=`), and its targets are declared with it (`seq=-1`) one step ahead of the states they are compared with. A state has one initial value, given where the feedback is applied (`Loop(init=)`, the data of a declared Input), or the `init` of a hidden state or of the layer that keeps it.
@@ -817,12 +813,12 @@ src/nnodely/
                          operands), Maximum/Minimum, Cross, Clamp, Sum/Mean/Max/Min/Norm; every Impl resolves its operation by name
                          once (_operation: _OPERATIONS for rad2deg and norm, else keras.ops), an unknown one refused there
   layers/gradient.py     Gradient (autodiff dispatch per backend; the relation's sub-graph re-evaluated as a keras.Model)
-  layers/calculus.py     with respect to time: IntegrateStep (cumulative quadrature operator matrix; init and init_rate added
-                         after it), Integrate (its rules one step at a time: IntegrateStep on the hidden <name>_<rate> and,
-                         trapezoidal, <name>_<rate>_rate), DerivativeStep (backward-difference banded operator), Derivative (the same
-                         stencil one step at a time: the past samples a hidden Input fed back with the signal)
+  layers/calculus.py     with respect to time: IntegrationMethod and the Butcher tableaux (_integration_step, which LoopImpl
+                         runs per stage), IntegrateStep (cumulative Euler operator matrix; init added after it; dt a number or a
+                         stream), Integrate (state.feedback(IntegrateStep(state, rate)), the state hidden <name>_<rate> or given),
+                         _check_integration (the rules of a rollout of integrated states), DerivativeStep (backward-difference
+                         banded operator), Derivative (the same stencil one step at a time: the past samples a hidden Input)
   layers/buffer.py       Buffer (the past samples a hidden Input fed back with the signal, the current one appended)
-  layers/ode.py          Ode (Butcher tableaux inline)
   layers/loop.py         Loop (_Step: the states found in the body's graph, the body rebuilt when it does not declare them),
                          LoopImpl (tf.while_loop on TensorFlow, keras.ops.scan elsewhere); the outputs of a Loop of
                          several are Outputs (Output._of_loop) with a _loop_index: the builder takes their tensor

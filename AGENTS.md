@@ -6,7 +6,7 @@ file is its digest for agents, and when the two disagree `CONTRIBUTING.md`
 wins.
 
 nnodely builds Model-Structured Neural Networks on Keras 3 (backends
-TensorFlow, PyTorch, JAX; Python 3.10-3.13). A model is a graph of streams
+TensorFlow, PyTorch, JAX; Python 3.11 and later). A model is a graph of streams
 declared in Python and compiled to a Keras model by `Modely.build()`.
 
 ## Read before working

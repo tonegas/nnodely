@@ -13,6 +13,7 @@ from nnodely import (
     Tanh,
     IntegrateStep,
     Integrate,
+    IntegrationMethod,
     Derivative,
     DerivativeStep,
     Loop,
@@ -2293,9 +2294,10 @@ def _integrate_model(name, seq=None, dim=1, **kwargs):
     return Modely(name, inputs=[rate], outputs=[out]).loop(seq=seq).build()
 
 
-@pytest.mark.parametrize("solver", ["euler", "rectangular", "trapezoidal"])
+@pytest.mark.parametrize("solver", ["euler", "runge_kutta_4"])
 def test_integrate_matches_integrate_step_over_the_same_samples(solver):
-    # Step by step or along a time window, the same rule on the same samples.
+    # Step by step or along a time window, the same rule on the same samples:
+    # a rate given at each step keeps its value over the stages of a method.
     samples = np.array([1.0, -2.0, 4.0, 0.5, 3.0], dtype=np.float32)
     horizon = _integrate_model(f"along_{solver}", method=solver, dt=0.1, init=0.7)
     w = Input(f"window_{solver}", tw=5)
@@ -2305,7 +2307,7 @@ def test_integrate_matches_integrate_step_over_the_same_samples(solver):
         outputs=[
             Output(
                 f"window_{solver}_out",
-                IntegrateStep(method=solver, dt=0.1)(0.7, w),
+                IntegrateStep(dt=0.1)(0.7, w),
             )
         ],
     ).build()
@@ -2422,19 +2424,25 @@ def test_integrate_each_feature_of_a_vector_rate():
 
 
 def test_integrate_twice_from_acceleration_to_position():
-    # Constant acceleration: the trapezoid of a linear velocity is exact, once
-    # each starts from the rate it had before the first step.
+    # Constant acceleration: the position is a parabola, which Runge-Kutta 4
+    # follows exactly when the velocity it integrates moves over the stages;
+    # the Euler rule lags it by the velocity gained in a step.
     dt, steps, a, v0, x0 = 0.1, 20, 2.0, 1.0, 3.0
     acc = Input("acc", tw=1)
-    vel = Integrate(method="trapezoidal", dt=dt, init=v0, init_rate=a)(acc)
-    pos = Integrate(method="trapezoidal", dt=dt, init=x0, init_rate=v0)(vel)
-    # Without the rate before the first step, it was zero: at rest.
-    rest = Integrate(method="trapezoidal", dt=dt, init=v0)(acc)
+    vel, pos = Input("vel_state", tw=1), Input("pos_state", tw=1)
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    vel_next = Integrate(dt=dt, method=rk4, state=vel, hidden=True, init=v0)(acc)
+    pos_next = Integrate(dt=dt, method=rk4, state=pos, hidden=True, init=x0)(vel)
+    euler = Integrate(dt=dt, init=x0)(Integrate(dt=dt, init=v0)(acc))
     model = (
         Modely(
             "kinematics",
             inputs=[acc],
-            outputs=[Output("vel", vel), Output("pos", pos), Output("rest", rest)],
+            outputs=[
+                Output("vel", vel_next),
+                Output("pos", pos_next),
+                Output("euler", euler),
+            ],
         )
         .loop()
         .build()
@@ -2445,9 +2453,10 @@ def test_integrate_twice_from_acceleration_to_position():
     np.testing.assert_allclose(to_numpy(result["vel"]).ravel(), v0 + a * t, rtol=1e-5)
     expected = x0 + v0 * t + a * t**2 / 2
     np.testing.assert_allclose(to_numpy(result["pos"]).ravel(), expected, rtol=1e-5)
-    # The first trapezoid averages a with zero: half the step behind.
+    # Integrating the velocity at the end of each step, Euler is ahead by
+    # a * dt / 2 at every step.
     np.testing.assert_allclose(
-        to_numpy(result["rest"]).ravel(), v0 + a * t - a * dt / 2, rtol=1e-5
+        to_numpy(result["euler"]).ravel(), expected + a * dt * t / 2, rtol=1e-5
     )
 
 
@@ -2482,7 +2491,10 @@ def test_integrate_is_trained_through():
 def test_integrate_round_trips_through_save_and_the_keras_file(tmp_path):
     import keras
 
+    # A state the rate reads, integrated by the stages of Heun's method,
+    # which the rollout keeps through save and export.
     rate, start = Input("saved_rate", tw=1), Input("saved_init", tw=1)
+    state = Input("saved_state", tw=1)
     model = (
         Modely(
             "saved_integrator",
@@ -2490,7 +2502,13 @@ def test_integrate_round_trips_through_save_and_the_keras_file(tmp_path):
             outputs=[
                 Output(
                     "saved_out",
-                    Integrate(method="trapezoidal", dt=0.2, init=start)(rate),
+                    Integrate(
+                        dt=0.2,
+                        method=IntegrationMethod.HEUN,
+                        state=state,
+                        hidden=True,
+                        init=start,
+                    )(rate - state),
                 )
             ],
         )
@@ -2619,26 +2637,36 @@ def test_integrate_rejects_what_it_cannot_integrate():
         Integrate(dt=0.1, init=Input("wide_init", dim=3, tw=1))(rate)
     with pytest.raises(ValueError, match="init has the sequence"):
         Integrate(dt=0.1, init=Input("seq_init", dim=2, seq=4, tw=1))(rate)
-    # The rate before the first step is read by the trapezoid alone.
-    with pytest.raises(ValueError, match="only the trapezoidal method"):
-        Integrate(dt=0.1, init_rate=1.0)
-    with pytest.raises(ValueError, match="init_rate has dim"):
+    # A state given to integrate: declared unless hidden, one sample for a
+    # method of several stages, integrated once.
+    with pytest.raises(ValueError, match="only a hidden state takes an init"):
+        Integrate(dt=0.1, state=Input("declared_state", tw=1), init=1.0)
+    with pytest.raises(ValueError, match="hidden=True needs state="):
+        Integrate(dt=0.1, hidden=True)
+    with pytest.raises(TypeError, match="state must be the Input the rate reads"):
+        Integrate(dt=0.1, state=rate + 1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="evaluates the rate inside the step"):
         Integrate(
-            method="trapezoidal",
             dt=0.1,
-            init_rate=Input("wide_rate", dim=3, tw=1),
-        )(rate)
+            method=IntegrationMethod.HEUN,
+            state=Input("windowed_state", tw=3),
+        )
+    with pytest.raises(ValueError, match="no window"):
+        Integrate(dt=0.1, state=Input("bare_state"))
+    once = Integrate(dt=0.1, state=Input("once_state", dim=2, tw=1))
+    once(rate)
+    with pytest.raises(ValueError, match="integrates its state 'once_state' once"):
+        once(rate)
 
 
 def test_an_integration_method_is_a_member_or_its_string():
     # A member of IntegrationMethod is its string: the model, the config it
     # saves and the errors are the same whichever is given.
-    from nnodely import IntegrationMethod
 
     rate = Input("im_rate", tw=4)
-    by_name = IntegrateStep(method="trapezoidal", dt=0.1)
-    by_member = IntegrateStep(method=IntegrationMethod.TRAPEZOIDAL, dt=0.1)
-    assert by_name._method is by_member._method is IntegrationMethod.TRAPEZOIDAL
+    by_name = IntegrateStep(method="euler", dt=0.1)
+    by_member = IntegrateStep(method=IntegrationMethod.EULER, dt=0.1)
+    assert by_name._method is by_member._method is IntegrationMethod.EULER
     assert type(by_member.get_config()["method"]) is str
     model = Modely(
         "im_model",
@@ -2652,10 +2680,13 @@ def test_an_integration_method_is_a_member_or_its_string():
     np.testing.assert_array_equal(
         to_numpy(result["im_name"]), to_numpy(result["im_member"])
     )
-    stepwise = Integrate(dt=0.1, method=IntegrationMethod.TRAPEZOIDAL, init_rate=0.0)
-    assert "method='trapezoidal'" in repr(stepwise)
+    stepwise = Integrate(dt=0.1, method="heun")
+    assert stepwise._method is IntegrationMethod.HEUN
+    assert "method='heun'" in repr(stepwise)
     with pytest.raises(
-        ValueError, match=r"one of \['euler', 'rectangular', 'trapezoidal'\]"
+        ValueError,
+        match=r"one of \['bogacki_shampine', 'dormand_prince_5', 'euler', 'heun', "
+        r"'runge_kutta_4'\]",
     ):
         IntegrateStep(method="rk4")
 

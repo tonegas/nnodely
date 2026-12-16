@@ -216,7 +216,7 @@ The same voice in guides, docstrings, error messages and the changelog.
 4. **Present tense, second person for instructions**: "Call `build()` before
    creating the DataLoader."
 5. **Lists** for options, constraints and allowed values; **tables** for
-   comparisons (Loop vs ModelyLoop vs Ode).
+   comparisons (Loop vs ModelyLoop).
 6. **Formulas** in `.. math::` for every numerical operation (Fir,
    IntegrateStep, DerivativeStep, metrics).
 7. **No implementation details** on user pages: no internal classes

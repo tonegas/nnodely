@@ -178,13 +178,14 @@ def test_a_loop_finds_the_feedback_of_a_loaded_step(tmp_path):
 
 
 def test_two_integrates_that_start_from_one_input_bind_it_once():
+    # Two hidden states start from y0: the Loop takes it as one input.
     u, y0 = Input("fb_two_u", tw=1), Input("fb_two_y0", tw=1)
     step = Modely(
         "fb_two_step",
         inputs=[u, y0],
         outputs=[
-            Output("fb_two_slow", Integrate(dt=1, init=y0)(u)),
-            Output("fb_two_fast", Integrate(dt=2, init=y0)(u)),
+            Output("fb_two_once", Integrate(dt=1, init=y0)(u)),
+            Output("fb_two_twice", Integrate(dt=1, init=y0)(2.0 * u)),
         ],
     )
     loop = Loop(f=step)

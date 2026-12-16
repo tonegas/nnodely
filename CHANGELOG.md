@@ -30,6 +30,41 @@ All notable changes to nnodely are recorded here. The format follows
   and a value with no shape, such as a list, with a `ValueError` that shows
   the layout. Keras used to add or drop an axis of size 1, and read one
   sample as a batch without a word.
+- **`Integrate` integrates a differential equation by an explicit
+  Runge-Kutta method.** `Integrate(dt, method, init, state, hidden)`:
+  `state=x` is the Input the rate reads, `x_next =
+  Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(-1.0 * x)`,
+  one `Integrate` per state, `hidden=False` by default as in
+  `Input.feedback`. A rollout, `model.loop()` or a `Loop`, evaluates the step
+  once per stage of the method, with every input held through the step.
+  `model.loop(seq=1)` trains one step from states read from the data.
+- **`IntegrationMethod`** holds the explicit fixed-step methods of Simulink:
+  `EULER`, `HEUN`, `BOGACKI_SHAMPINE`, `RUNGE_KUTTA_4`, `DORMAND_PRINCE_5`
+  (ode1 to ode5). `IntegrateStep` integrates a window by `EULER` only, and
+  one sample by any of them.
+- **`IntegrateStep(dt, method)`** takes `dt` first, as `Integrate` does, and
+  `dt` is a number or a stream of one sample: an Input read from the data, a
+  Parameter or a Constant.
+- **A rollout refuses integrated states that cannot advance together**, with
+  a `ValueError` that says what to do: a different `dt` in two `Integrate` or
+  `Derivative` of the step, which it used to accept; the result of an
+  `Integrate` of several stages read by anything other than an output; a rate
+  of several stages that reads a state of another method; a `dt` computed
+  from an integrated state. A model of one step, not rolled out, refuses a
+  method of several stages.
+- **The save format is version 20.** It reads versions 18, 19 and 20.
+
+### Removed
+
+- **`Ode` and `OdeMethod`.** Write one `Integrate(..., state=x)` per state:
+  `Ode(lambda th, om: (om, -g * Sin(th)), [th, om], dt=0.05, method="rk4")`
+  is `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=th)(om)`
+  and `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4,
+  state=om)(-g * Sin(th))`, rolled out by `model.loop()` or a `Loop`.
+  `"midpoint"` has no successor: use `HEUN`. Models saved with `Ode` load and
+  run as before, since `Ode` saved the operations it made.
+- **The trapezoidal and rectangular rules, and `init_rate`.** `"rectangular"`
+  is `EULER`. Models saved with them do not load: declare them again.
 
 ### Fixed
 

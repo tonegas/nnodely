@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import operator
+from collections.abc import Callable
 from enum import StrEnum
+from functools import reduce
+from typing import Any
 
 import keras
 import numpy as np
@@ -14,65 +18,162 @@ from nnodely.layers.input import (
     _declared_seq,
     _validate_init,
 )
+from nnodely.layers.output import Output
+from nnodely.layers.partitions import TimeSelect
 
 
 # ======================================================================
 # Integration
 # ======================================================================
 class IntegrationMethod(StrEnum):
-    """The integration rule of :class:`IntegrateStep` and :class:`Integrate`.
+    r"""The integration method of :class:`Integrate` and :class:`IntegrateStep`.
 
-    A member is also the string of its value: ``IntegrationMethod.TRAPEZOIDAL``
-    and ``"trapezoidal"`` are the same ``method``.
+    A member is also the string of its value: ``IntegrationMethod.HEUN`` and
+    ``"heun"`` are the same ``method``.
+
+    Every method is an explicit Runge-Kutta method of fixed step, as the
+    fixed-step solvers ode1 to ode5 of Simulink. A method of several stages
+    evaluates the rate of a state again at states inside the step: a rollout
+    does it for the state of an :class:`Integrate`.
 
     Attributes
     ----------
     EULER
-        ``"euler"``: the rectangular rule, ``y[i] = y[i-1] + dt * r[i]``,
-        under the name it has as one step of a recurrence, as in :func:`Ode`.
-    RECTANGULAR
-        ``"rectangular"``: the same rule as ``EULER``.
-    TRAPEZOIDAL
-        ``"trapezoidal"``: the trapezoidal rule,
-        ``y[i] = y[i-1] + dt / 2 * (r[i-1] + r[i])``.
+        ``"euler"``: one stage, first order (ode1).
+    HEUN
+        ``"heun"``: two stages, second order (ode2).
+    BOGACKI_SHAMPINE
+        ``"bogacki_shampine"``: three stages, third order (ode3).
+    RUNGE_KUTTA_4
+        ``"runge_kutta_4"``: four stages, fourth order (ode4), the classical
+        Runge-Kutta method.
+    DORMAND_PRINCE_5
+        ``"dormand_prince_5"``: six stages, fifth order (ode5).
 
     See Also
     --------
-    IntegrateStep : The running integral of a window.
-    Integrate : The integral one step at a time.
-    OdeMethod : The methods of :func:`Ode`.
+    Integrate : The integral of a rate, one step at a time.
+    IntegrateStep : The integral of a rate along a window, or one step.
+
+    Notes
+    -----
+    With the rate :math:`x' = f(x)` and the time step :math:`\Delta t`, a
+    method of :math:`s` stages computes
+
+    .. math::
+
+        k_1 = f(x_n), \qquad
+        k_i = f\left(x_n + \Delta t \sum_{j<i} a_{ij} k_j\right)
+
+        x_{n+1} = x_n + \Delta t \sum_{i=1}^{s} b_i k_i
+
+    with the coefficients :math:`a_{ij}` and :math:`b_i` of the method:
+
+    * ``EULER``: :math:`b = (1)`.
+    * ``HEUN``: :math:`a_{21} = 1`, :math:`b = (1/2, 1/2)`.
+    * ``BOGACKI_SHAMPINE``: :math:`a_{21} = 1/2`, :math:`a_{32} = 3/4`,
+      :math:`b = (2/9, 1/3, 4/9)`.
+    * ``RUNGE_KUTTA_4``: :math:`a_{21} = a_{32} = 1/2`, :math:`a_{43} = 1`,
+      :math:`b = (1/6, 1/3, 1/3, 1/6)`.
+    * ``DORMAND_PRINCE_5``: the tableau of Dormand and Prince, the solution of
+      fifth order of ode45.
 
     Basic Examples
     --------------
-    >>> from nnodely import IntegrateStep, IntegrationMethod
-    >>> IntegrationMethod.TRAPEZOIDAL == "trapezoidal"
+    >>> from nnodely import IntegrationMethod
+    >>> IntegrationMethod.RUNGE_KUTTA_4 == "runge_kutta_4"
     True
     >>> [method.value for method in IntegrationMethod]
-    ['euler', 'rectangular', 'trapezoidal']
-    >>> trapezoid = IntegrateStep(method=IntegrationMethod.TRAPEZOIDAL, dt=0.1)
+    ['euler', 'heun', 'bogacki_shampine', 'runge_kutta_4', 'dormand_prince_5']
 
     .. versionadded:: 2.0
+    .. versionchanged:: 2.1
+       The methods of several stages, which replace ``Ode``. ``"rectangular"``
+       and ``"trapezoidal"`` are removed.
     """
 
     EULER = "euler"
-    RECTANGULAR = "rectangular"
-    TRAPEZOIDAL = "trapezoidal"
+    HEUN = "heun"
+    BOGACKI_SHAMPINE = "bogacki_shampine"
+    RUNGE_KUTTA_4 = "runge_kutta_4"
+    DORMAND_PRINCE_5 = "dormand_prince_5"
 
 
-#: The quadrature rule of each method: "euler" is the rectangular rule.
-_METHOD_RULE = {
-    IntegrationMethod.EULER: IntegrationMethod.RECTANGULAR,
-    IntegrationMethod.RECTANGULAR: IntegrationMethod.RECTANGULAR,
-    IntegrationMethod.TRAPEZOIDAL: IntegrationMethod.TRAPEZOIDAL,
+#: The Butcher tableau of each method: one row of the coefficients a for
+#: every stage after the first, then the weights b. Adding an explicit method
+#: is one member of IntegrationMethod and one entry. BOGACKI_SHAMPINE and
+#: DORMAND_PRINCE_5 are the solutions of order 3 and 5 of SciPy's RK23 and
+#: RK45, the ode3 and ode5 of Simulink.
+_TABLEAUX: dict[
+    IntegrationMethod, tuple[tuple[tuple[float, ...], ...], tuple[float, ...]]
+] = {
+    IntegrationMethod.EULER: ((), (1.0,)),
+    IntegrationMethod.HEUN: (((1.0,),), (1 / 2, 1 / 2)),
+    IntegrationMethod.BOGACKI_SHAMPINE: (
+        ((1 / 2,), (0.0, 3 / 4)),
+        (2 / 9, 1 / 3, 4 / 9),
+    ),
+    IntegrationMethod.RUNGE_KUTTA_4: (
+        ((1 / 2,), (0.0, 1 / 2), (0.0, 0.0, 1.0)),
+        (1 / 6, 1 / 3, 1 / 3, 1 / 6),
+    ),
+    IntegrationMethod.DORMAND_PRINCE_5: (
+        (
+            (1 / 5,),
+            (3 / 40, 9 / 40),
+            (44 / 45, -56 / 15, 32 / 9),
+            (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
+            (9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656),
+        ),
+        (35 / 384, 0.0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84),
+    ),
 }
 
-#: What a layer of each rule is called on before the rate: the value of the
-#: integral before the window, and the rate before it, which the trapezoid
-#: averages with the first one.
-_HISTORY = {
-    IntegrationMethod.RECTANGULAR: ("init",),
-    IntegrationMethod.TRAPEZOIDAL: ("init", "init_rate"),
-}
+
+def _stages(method: IntegrationMethod) -> int:
+    """The number of times ``method`` evaluates the rate in a step."""
+    return len(_TABLEAUX[method][1])
+
+
+def _weighted_sum(coefficients, increments, index):
+    """The ``index``-th increment of every stage, weighted, zero weights
+    left out."""
+    terms = [
+        stage[index] if coefficient == 1.0 else coefficient * stage[index]
+        for coefficient, stage in zip(coefficients, increments)
+        if coefficient
+    ]
+    return reduce(operator.add, terms)
+
+
+def _integration_step(
+    method: IntegrationMethod,
+    start: list,
+    first: list,
+    euler_update: Callable[[list], list],
+) -> list:
+    """The states one step after ``start`` by ``method``.
+
+    ``first`` is the Euler update of every state from ``start``, the stage
+    the step model was already evaluated at; ``euler_update(states)`` is the
+    same from other states, evaluating the step model again. The step model
+    computes ``state + dt * rate``, so the increment of a stage, ``dt``
+    times its rate, is its update minus the state it starts from: the step
+    needs neither the rate nor ``dt``, which may be a stream.
+    """
+    rows, weights = _TABLEAUX[method]
+    increments = [[update - state for update, state in zip(first, start)]]
+    for row in rows:
+        stage = [
+            state + _weighted_sum(row, increments, index)
+            for index, state in enumerate(start)
+        ]
+        updates = euler_update(stage)
+        increments.append([update - state for update, state in zip(updates, stage)])
+    return [
+        state + _weighted_sum(weights, increments, index)
+        for index, state in enumerate(start)
+    ]
 
 
 def _validate_dt(dt, owner: str = "IntegrateStep") -> float:
@@ -84,12 +185,23 @@ def _validate_dt(dt, owner: str = "IntegrateStep") -> float:
     return float(dt)
 
 
+def _validate_step(dt, owner: str) -> float | Stream:
+    """The time step of an integral: a positive number, or a stream."""
+    if isinstance(dt, Stream):
+        return dt
+    if isinstance(dt, bool) or not isinstance(dt, (int, float)):
+        raise TypeError(
+            f"{owner}: dt must be a number or a stream, got {type(dt).__name__}."
+        )
+    return _validate_dt(dt, owner)
+
+
 def _validate_method(method, owner: str) -> IntegrationMethod:
     """``method``, a member or its string, as the member."""
     if isinstance(method, Stream):
         raise TypeError(
             f"{owner} is configured first and called on the rate, like every "
-            f"other layer: {owner}(method=..., dt=...)(rate)."
+            f"other layer: {owner}(dt=..., method=...)(rate)."
         )
     try:
         return IntegrationMethod(method)
@@ -122,44 +234,31 @@ def _history_and_signal(owner: str, inputs, history: tuple[str, ...]) -> list:
     return [signal, *values]
 
 
-def _quadrature_matrix(rule: str, window_length: int, dt: float) -> np.ndarray:
-    """The quadrature as the matrix that applies it to a whole window at once.
-
-    Row ``interval`` of the increments holds the weight each rate sample has in
-    the step across that interval; summing the increments up to ``i`` gives the
-    value at sample ``i``, so the running integral is a single matmul. That
-    is the same shape of operation as the derivative's banded stencil, and
-    one the exporters convert without a scan.
+def _quadrature_matrix(window_length: int, dt: float) -> np.ndarray:
+    """The running integral as the matrix that applies it to a whole window
+    at once: entry ``(j, i)`` is the weight of rate sample ``j`` in the
+    integral at sample ``i``, ``dt`` for every ``j`` up to ``i``. A single
+    matmul, the same shape of operation as the derivative's banded stencil,
+    which the exporters convert without a scan.
 
     Sample ``i`` of the rate is the rate *of the interval ending at* ``i``,
-    which is the interval a backward difference produced it from. The
-    trapezoidal rule averages it with the previous sample; the previous
-    sample of the first interval is the rate before the window, which the
-    layer adds with the initial condition, ``dt / 2`` of it to every sample.
+    the interval a backward difference produced it from.
     """
-    increments = np.zeros((window_length, window_length), dtype=np.float64)
-    for interval in range(window_length):
-        if rule == IntegrationMethod.TRAPEZOIDAL:
-            increments[interval, interval] += dt / 2.0
-            if interval > 0:
-                increments[interval, interval - 1] += dt / 2.0
-        else:
-            increments[interval, interval] += dt
-    return np.cumsum(increments, axis=0).T.astype(np.float32)
+    return np.triu(np.full((window_length, window_length), dt, dtype=np.float32))
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
 class IntegrateImpl(keras.layers.Layer):
-    """Running integral of a window, one integrated sample per rate sample.
+    """Running integral of a window by the Euler rule, one integrated sample
+    per rate sample.
 
-    Called on the rate, then the initial condition and the rate before the
-    window, if given.
+    Called on the rate, then the initial condition if given, then the time
+    step when it is a stream: ``dt`` is None then.
     """
 
-    def __init__(self, dt, rule, axis, name=None, **kwargs):
+    def __init__(self, dt, axis, name=None, **kwargs):
         super().__init__(name=name, **kwargs)
-        self.dt = float(dt)
-        self.rule = rule
+        self.dt = None if dt is None else float(dt)
         self.axis = int(axis)
 
     def build(self, input_shape):
@@ -167,7 +266,10 @@ class IntegrateImpl(keras.layers.Layer):
             input_shape if isinstance(input_shape[0], (list, tuple)) else [input_shape]  # type: ignore[list-item]
         )
         window_length = int(shapes[0][self.axis])
-        operator = _quadrature_matrix(self.rule, window_length, self.dt)
+        # A step given as a stream multiplies the sums in call.
+        operator = _quadrature_matrix(
+            window_length, 1.0 if self.dt is None else self.dt
+        )
         self.operator = self.add_weight(
             name="operator",
             shape=operator.shape,
@@ -189,13 +291,13 @@ class IntegrateImpl(keras.layers.Layer):
         if last_axis != tw_axis:
             result = keras.ops.moveaxis(result, last_axis, tw_axis)
 
-        # An initial condition may leave out the sequence axes, and a scalar
-        # one the dim size: adding it broadcasts along both.
+        # An initial condition or a step may leave out the sequence axes, and
+        # a scalar one the dim size: they broadcast along both.
         rank = len(result.shape)
+        if self.dt is None:
+            result = result * expand_to_rank(history.pop(), rank)
         if history:
             result = result + expand_to_rank(history[0], rank)
-        if len(history) > 1:
-            result = result + (self.dt / 2.0) * expand_to_rank(history[1], rank)
         return result
 
     def compute_output_shape(self, input_shape):
@@ -205,13 +307,7 @@ class IntegrateImpl(keras.layers.Layer):
 
     def get_config(self):
         config = super().get_config()
-        config.update(
-            {
-                "dt": self.dt,
-                "rule": self.rule,
-                "axis": self.axis,
-            }
-        )
+        config.update({"dt": self.dt, "axis": self.axis})
         return config
 
 
@@ -224,15 +320,15 @@ class IntegrateStep(Layer):
         The integral of ``rate`` at every sample of its window, from zero.
     ``IntegrateStep(dt=dt)(init, rate)``
         The same, from ``init``, the value of the integral before the window.
-    ``IntegrateStep(method="trapezoidal", dt=dt)(init, init_rate, rate)``
-        The trapezoidal rule, with ``init_rate`` the rate before the window.
+    ``x.feedback(IntegrateStep(dt=dt, method=method)(x, rate))``
+        One step of ``method`` for the state ``x`` of a rollout, of rate
+        ``rate``: what :class:`Integrate` writes with ``state=x``.
 
     The window keeps its length: sample ``i`` of the result is the integral
-    at the end of the interval of sample ``i`` of the rate. On a window of
-    one sample, the layer is one integration step, the state update
-    ``IntegrateStep(dt=dt)(v, a)``, :math:`v + \Delta t \, a`. On a longer
-    window, it gives the whole integrated trajectory in one pass, with no
-    rollout.
+    at the end of the interval of sample ``i`` of the rate. On a longer
+    window, the layer gives the whole integrated trajectory in one pass, with
+    no rollout. On a window of one sample, it is one integration step, the
+    state update ``IntegrateStep(dt=dt)(v, a)``, :math:`v + \Delta t \, a`.
 
     For one rate sample per step of a rollout, :meth:`Modely.loop`, or a
     :class:`Loop` body, use :class:`Integrate`, which keeps the integral from
@@ -240,20 +336,23 @@ class IntegrateStep(Layer):
 
     Parameters
     ----------
+    dt : float or Stream, default 1.0
+        The time between two samples:
+
+        * a positive number;
+        * a stream of one sample and one feature, such as an Input with
+          ``tw=1`` or a :class:`Parameter`, read from data or learned.
+
+        Nothing infers it from the data. The integral is in the unit of
+        ``rate`` times the unit of ``dt``.
     method : IntegrationMethod or str, default IntegrationMethod.EULER
-        The integration rule, a member of :class:`IntegrationMethod` or its
-        string:
-
-        * ``"euler"``: the rectangle of each sample, its rate times ``dt``.
-        * ``"rectangular"``: the same rule as ``"euler"``.
-        * ``"trapezoidal"``: the trapezoid between each sample and the one
-          before it.
-
-        Only ``"euler"`` is also a method of :func:`Ode`, with the same rule.
-    dt : float, default 1.0
-        The time between two samples, a positive number. Nothing infers it
-        from the data. The integral is in the unit of ``rate`` times the unit
-        of ``dt``.
+        The integration method, a member of :class:`IntegrationMethod` or its
+        string. Along a window the rate is known at the samples alone, so the
+        layer integrates it by the Euler rule. A method of several stages
+        evaluates the rate inside a step: it applies to a window of one
+        sample, the update of the state ``x`` the layer is called on,
+        ``x.feedback(IntegrateStep(dt=dt, method=method)(x, rate))``, which a
+        rollout integrates by its stages.
     name : str, optional
         The name of the layer. The default is ``IntegrateStep`` followed by a
         number.
@@ -266,10 +365,6 @@ class IntegrateStep(Layer):
         :class:`Constant` without a window, or a stream with ``T=1``. Its
         features are a scalar or those of ``rate``, and its sequence is none
         or that of ``rate``.
-    init_rate : Stream or float, optional
-        The rate before the window, for ``"trapezoidal"`` only, of the same
-        forms as ``init``. It is zero when left out, a rate at rest before
-        the window.
     rate : Stream
         A stream with a window, ``Shape(S, T, D)``.
 
@@ -283,46 +378,38 @@ class IntegrateStep(Layer):
     Raises
     ------
     ValueError
-        If ``method`` is not one of the three ("method must be one of"), if
-        ``dt`` is not positive ("dt must be positive"), if ``rate`` has no window ("acts on the window of its
-        stream"), or if ``init`` or ``init_rate`` is not one sample of the
+        If ``method`` is not one of :class:`IntegrationMethod` ("method must
+        be one of"), if ``dt`` is not positive ("dt must be positive"), if
+        ``rate`` has no window ("acts on the window of its stream"), if a
+        method of several stages is given a window of more than one sample
+        ("by the Euler rule only"), if ``init`` is not one sample of the
         features and sequence of ``rate`` ("init holds the samples before
-        the first").
+        the first"), or if a stream ``dt`` is not one sample of one feature
+        ("dt is one sample").
     TypeError
-        If ``dt`` is not a number, if the layer is called before it is
-        configured, ``IntegrateStep(rate)``, or if it is called on more
-        streams than its method reads ("is called on the signal, or on
-        init, signal").
+        If ``dt`` is not a number or a stream, if the layer is called before
+        it is configured, ``IntegrateStep(rate)``, or if it is called on more
+        than two streams ("is called on the signal, or on init, signal").
 
     See Also
     --------
     Integrate : The same integral, one step at a time.
     DerivativeStep : The time derivative along a window, its inverse.
-    Ode : One step of an ODE, with Runge-Kutta methods.
+    IntegrationMethod : The integration methods.
 
     Notes
     -----
     With :math:`r_0, \dots, r_{T-1}` the rate from the oldest sample to the
-    newest, :math:`y_{-1}` = ``init`` and :math:`r_{-1}` = ``init_rate``,
-    sample :math:`i` of the result is, with ``"euler"`` and
-    ``"rectangular"``:
+    newest and :math:`y_{-1}` = ``init``, sample :math:`i` of the result is
 
     .. math:: y_i = y_{i-1} + \Delta t \, r_i
 
-    and with ``"trapezoidal"``:
-
-    .. math:: y_i = y_{i-1} + \frac{\Delta t}{2} \left(r_{i-1} + r_i\right)
-
     Sample :math:`r_i` is the rate of the interval that ends at sample
     :math:`i`, the interval the backward difference of
-    :class:`DerivativeStep` computes it from. So the Euler rule inverts
-    ``DerivativeStep`` exactly, with the same ``init``. The trapezoidal rule
-    is second-order accurate on a smooth rate instead.
-
-    There is no ``"rk4"`` and no ``"heun"``. These methods evaluate the
-    dynamics again at a predicted state, which an integral of a given rate
-    cannot do: use :func:`Ode`. The integral is a linear map of the rate and
-    of the initial values, so gradients flow through it to all of them.
+    :class:`DerivativeStep` computes it from. So the layer inverts
+    ``DerivativeStep`` exactly, with the same ``init``. The integral is a
+    linear map of the rate, of the initial value and of a stream ``dt``, so
+    gradients flow through it to all of them.
 
     Basic Examples
     --------------
@@ -364,21 +451,26 @@ class IntegrateStep(Layer):
     >>> keras.ops.convert_to_numpy(model({"a": window})["v"]).ravel()
     array([ 2.,  4.,  7., 11.], dtype=float32)
 
-    ``method="trapezoidal"`` averages each rate with the one before it, zero
-    before the window unless ``init_rate`` gives it. The first values are
-    :math:`1 + 0.25 \cdot (0 + 2)` and :math:`1 + 0.25 \cdot (2 + 2)`:
+    ``dt`` can be a stream, here read from data:
 
-    >>> at_rest = IntegrateStep(method="trapezoidal", dt=0.5)(1.0, a)
-    >>> moving = IntegrateStep(method="trapezoidal", dt=0.5)(1.0, 2.0, a)
+    >>> h = Input("h", tw=1)
     >>> model = Modely(
-    ...     "trapezoids", inputs=[a],
-    ...     outputs=[Output("at_rest", at_rest), Output("moving", moving)],
+    ...     "step_size", inputs=[a, h], outputs=[Output("v", IntegrateStep(dt=h)(a))]
     ... ).build()
-    >>> result = model({"a": window})
-    >>> keras.ops.convert_to_numpy(result["at_rest"]).ravel()
-    array([1.5, 3. , 5.5, 9. ], dtype=float32)
-    >>> keras.ops.convert_to_numpy(result["moving"]).ravel()
-    array([2. , 3.5, 6. , 9.5], dtype=float32)
+    >>> keras.ops.convert_to_numpy(model({"a": window, "h": np.array([[[0.25]]])})["v"]).ravel()
+    array([0.5, 1.5, 3. , 5. ], dtype=float32)
+
+    ``method`` integrates the update of a state by the stages of a rollout.
+    The decay :math:`x' = -x` from 1, with 0.5 s steps of
+    ``RUNGE_KUTTA_4``, follows :math:`e^{-t}` to five digits:
+
+    >>> from nnodely import IntegrationMethod
+    >>> x = Input("x", tw=1)
+    >>> rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    >>> x_next = x.feedback(IntegrateStep(dt=0.5, method=rk4)(x, -1.0 * x))
+    >>> decay = Modely("decay", inputs=[x], outputs=[Output("x", x_next)]).loop(seq=3).build()
+    >>> np.round(keras.ops.convert_to_numpy(decay({"x": np.ones((1, 3, 1, 1))})["x"]).ravel(), 4)
+    array([0.6068, 0.3682, 0.2234], dtype=float32)
 
     ``name`` names the layer:
 
@@ -402,23 +494,14 @@ class IntegrateStep(Layer):
 
     Properties & Relations
     ----------------------
-    The Euler rule inverts :class:`DerivativeStep` with the same ``init``:
+    The layer inverts :class:`DerivativeStep` with the same ``init``:
 
-    >>> x = Input("x", tw=4)
-    >>> back = IntegrateStep(dt=0.5)(3.0, DerivativeStep(dt=0.5)(3.0, x))
-    >>> model = Modely("inverse", inputs=[x], outputs=[Output("x", back)]).build()
+    >>> y = Input("y", tw=4)
+    >>> back = IntegrateStep(dt=0.5)(3.0, DerivativeStep(dt=0.5)(3.0, y))
+    >>> model = Modely("inverse", inputs=[y], outputs=[Output("y", back)]).build()
     >>> samples = np.array([[[1.0], [2.0], [4.0], [7.0]]])
-    >>> keras.ops.convert_to_numpy(model({"x": samples})["x"]).ravel()
+    >>> keras.ops.convert_to_numpy(model({"y": samples})["y"]).ravel()
     array([1., 2., 4., 7.], dtype=float32)
-
-    ``"rectangular"`` is ``"euler"``:
-
-    >>> model = Modely(
-    ...     "rectangles", inputs=[a],
-    ...     outputs=[Output("v", IntegrateStep(method="rectangular", dt=0.5)(a))],
-    ... ).build()
-    >>> keras.ops.convert_to_numpy(model({"a": window})["v"]).ravel()
-    array([ 1.,  3.,  6., 10.], dtype=float32)
 
     Possible Issues
     ---------------
@@ -431,42 +514,51 @@ class IntegrateStep(Layer):
     >>> IntegrateStep(dt=0.5)(Input("thrust", tw=1)).shape
     Shape(S=(), T=1, D=(1,))
 
-    Only the trapezoidal rule reads the rate before the window:
+    A method of several stages integrates one sample per step:
 
-    >>> IntegrateStep(dt=0.5)(1.0, 2.0, a)
+    >>> IntegrateStep(dt=0.5, method=rk4)(a)
     Traceback (most recent call last):
         ...
-    TypeError: IntegrateStep is called on the signal, or on init, signal...got 3 arguments.
-
-    Runge-Kutta methods belong to :func:`Ode`:
-
-    >>> IntegrateStep(method="rk4", dt=0.5)
-    Traceback (most recent call last):
-        ...
-    ValueError: IntegrateStep: method must be one of ['euler', 'rectangular', 'trapezoidal'], got 'rk4'.
+    ValueError: ...integrates a window of 4 samples by the Euler rule only...
 
     .. versionadded:: 2.0
+    .. versionchanged:: 2.1
+       ``dt`` comes first and can be a stream. The methods of several stages
+       integrate the update of a state; ``"trapezoidal"`` and the rate before
+       the window are removed.
     """
 
     def __init__(
         self,
+        dt: float | Stream = 1.0,
         method: IntegrationMethod | str = IntegrationMethod.EULER,
-        dt: float = 1.0,
         name: str | None = None,
     ):
         self._method = _validate_method(method, "IntegrateStep")
-        self._dt = _validate_dt(dt)
-        super().__init__(name=name, method=self._method.value, dt=self._dt)
+        # A step given as a stream is the last predecessor of every call, and
+        # None in the settings: a node the layer makes, or loads, reads it
+        # there.
+        self._dt_stream = dt if isinstance(dt, Stream) else None
+        self._dt = (
+            None
+            if dt is None or self._dt_stream is not None
+            else _validate_step(dt, "IntegrateStep")
+        )
+        super().__init__(name=name, dt=self._dt, method=self._method.value)
 
     # ------------------------------------------------------------------
     # Symbolic graph logic
     # ------------------------------------------------------------------
     def __call__(self, *inputs):
-        # The samples before the window are predecessors like any other,
-        # after the rate, so that they are reconnected the same way when
-        # reloading.
-        history = _HISTORY[_METHOD_RULE[self._method]]
-        return super().__call__(_history_and_signal("IntegrateStep", inputs, history))
+        if self._dt is None and self._dt_stream is None:
+            raise TypeError(f"{self.name}: dt must be a number or a stream, got None.")
+        # What the integral starts from is a predecessor like any other,
+        # after the rate and before a step given as a stream, so that it is
+        # reconnected the same way when reloading.
+        preds = _history_and_signal("IntegrateStep", inputs, ("init",))
+        if self._dt_stream is not None:
+            preds.append(self._dt_stream)
+        return super().__call__(preds)
 
     # ------------------------------------------------------------------
     # Shape logic
@@ -479,8 +571,24 @@ class IntegrateStep(Layer):
                 f"{type(rate).__name__}."
             )
         self._needs_window(rate)
-        for value, name in zip(history, _HISTORY[_METHOD_RULE[self._method]]):
-            _check_history(self.name, value, rate, 1, name)
+        if rate.tw != 1 and self._method != IntegrationMethod.EULER:
+            raise ValueError(
+                f"{self.name}: IntegrateStep integrates a window of {rate.tw} "
+                "samples by the Euler rule only: the rate is known at the "
+                f"samples, and {self._method.value!r} reads it inside a step. "
+                "Use IntegrationMethod.EULER, or Integrate one sample per step "
+                "of a rollout."
+            )
+        if self._dt_stream is not None:
+            dt = history.pop()
+            _check_history(self.name, dt, rate, 1, "dt")
+            if tuple(dt.dim) != (1,):
+                raise ValueError(
+                    f"{self.name}: dt is one sample of one feature, the time "
+                    f"step; {dt.name!r} has dim {tuple(dt.dim)}."
+                )
+        for value in history:
+            _check_history(self.name, value, rate, 1)
         # One integrated sample per rate sample: the result stays aligned with
         # the signal it came from.
         return rate.shape
@@ -489,21 +597,19 @@ class IntegrateStep(Layer):
     # Keras layer logic
     # ------------------------------------------------------------------
     def build_layer(self):
-        return IntegrateImpl(
-            dt=self._dt,
-            rule=_METHOD_RULE[self._method].value,
-            axis=self.shape.tw_axis,
-            name=self.name,
-        )
+        return IntegrateImpl(dt=self._dt, axis=self.shape.tw_axis, name=self.name)
 
     # ------------------------------------------------------------------
     # Serialization
     # ------------------------------------------------------------------
     @classmethod
     def from_config(cls, config: dict, preds=None):
-        # The samples before the window were serialized after the rate, so
-        # they are rebuilt with the rest of the graph.
-        layer = super().from_config(config)
+        # The predecessors were serialized as the layer reads them: the rate,
+        # the value before the window, then a step given as a stream.
+        config, preds = dict(config), list(preds or [])
+        if config.get("dt") is None and preds:
+            config["dt"] = preds.pop()
+        layer = cls(**config)
         return layer(*preds[1:], *preds[:1]) if preds else layer
 
 
@@ -516,51 +622,64 @@ class Integrate:
         The integral of ``rate`` at the end of each step, from zero.
     ``Integrate(dt, init=y0)(rate)``
         The same, from ``y0``, the integral before the first step.
-    ``Integrate(dt, method="trapezoidal", init=y0, init_rate=r0)(rate)``
-        The trapezoidal rule, with ``r0`` the rate before the first step.
+    ``Integrate(dt, method=method, state=x)(rate)``
+        The state ``x`` one step later, of rate ``rate``, which may read
+        ``x``: the equation :math:`x' = f(x)`, integrated by ``method``.
+    ``Integrate(dt, method=method, state=x, hidden=True, init=x0)(rate)``
+        The same, ``x`` a hidden state that starts from ``x0``.
 
     The rate is one sample per step, ``T=1``. The integral is a state: an
-    Input named ``<name>_<rate>``, fed back with the result. The rollout of
-    :meth:`Modely.loop`, or the :class:`Loop` whose body holds the layer,
-    feeds it back with its other states, in one rollout. The trapezoidal rule
-    also keeps the rate of the previous step, in the state
-    ``<name>_<rate>_rate``. These states are not your Inputs:
-    :attr:`Modely.inputs` lists them as not declared.
+    Input fed back with the result. The rollout of :meth:`Modely.loop`, or the
+    :class:`Loop` whose body holds the layer, feeds it back with its other
+    states, in one rollout.
 
-    The rules and the results are those of :class:`IntegrateStep` on a window
-    of the same samples. Built as a plain :class:`Modely`, which has no steps,
-    the layer reads ``init`` and ``init_rate`` in place of the states.
+    Without ``state``, the layer makes the state, a hidden Input named
+    ``<name>_<rate>``: :attr:`Modely.inputs` lists it as not declared. With
+    ``state=x``, the state is the Input ``x``, which the rate can read. The
+    layer is then ``x.feedback(IntegrateStep(dt=dt, method=method)(x, rate),
+    init=init, hidden=hidden)``: declared by default, as a feedback is.
 
-    ``dt`` comes first here, and ``method`` first in :class:`IntegrateStep`:
-    pass both by name to avoid mistakes.
+    A method of several stages, such as ``RUNGE_KUTTA_4``, evaluates the
+    rate inside the step. The rollout does it: at every stage it evaluates
+    the step model with the states of these Integrates moved inside the
+    step, then combines the stages.
 
     Parameters
     ----------
-    dt : float, default 1.0
-        The time between two steps, a positive number.
-    method : IntegrationMethod or str, default IntegrationMethod.EULER
-        The integration rule, a member of :class:`IntegrationMethod` or its
-        string, as in :class:`IntegrateStep`:
+    dt : float or Stream, default 1.0
+        The time between two steps:
 
-        * ``"euler"`` or ``"rectangular"``: the rectangle of each step.
-        * ``"trapezoidal"``: the trapezoid between each step and the one
-          before it.
+        * a positive number;
+        * a stream of one sample and one feature, such as an Input with
+          ``tw=1`` or a :class:`Parameter`, read from data at every step or
+          learned.
+
+        Every Integrate and :class:`Derivative` of a rollout has the same
+        ``dt``.
+    method : IntegrationMethod or str, default IntegrationMethod.EULER
+        The integration method, a member of :class:`IntegrationMethod` or its
+        string.
     init : Stream or float, optional
-        The integral before the first step. It is zero when left out. It can
-        be a number, a :class:`Parameter`, a :class:`Constant`, or an Input of
-        one sample, whose first step is read. Its features are a scalar or
-        those of ``rate``, and its sequence is none or that of ``rate``. It
-        is the only initial value of the state: a Loop cannot give it
-        another.
-    init_rate : Stream or float, optional
-        The rate before the first step, for ``"trapezoidal"`` only, of the
-        same forms as ``init``. It is zero when left out, a rate at rest
-        before the start.
+        The integral before the first step, for a hidden state only. It is
+        zero when left out. It can be a number, a :class:`Parameter`, a
+        :class:`Constant`, or an Input of one sample, whose first step is
+        read. Its features are a scalar or those of ``rate``, and its
+        sequence is none or that of ``rate``. A Loop cannot give it another.
+    state : Input, optional
+        The Input the layer integrates, with the dim and the sequence of
+        ``rate``. It has one sample, ``tw=1``. With ``EULER`` it may have a
+        window, which the step shifts: the integral starts from its newest
+        sample. Without it the layer makes a hidden state of its own.
+    hidden : bool, default False
+        With ``state`` only: whether ``state`` is a hidden state, the
+        model's own memory, which starts from ``init``. ``False``: the model
+        that reads it declares it, and it starts from its data, or from the
+        ``init`` of a Loop.
     name : str, optional
-        The name of the stream the layer returns. The states are named after
-        it. A second call of the same object integrates with a state of its
-        own: its result is named ``<name>_2``. The default name is
-        ``Integrate`` followed by a number.
+        The name of the stream the layer returns. A state the layer makes is
+        named after it. A second call of the same object, without ``state``,
+        integrates with a state of its own: its result is named
+        ``<name>_2``. The default name is ``Integrate`` followed by a number.
 
     Call arguments
     --------------
@@ -579,34 +698,66 @@ class Integrate:
     Raises
     ------
     ValueError
-        If ``dt`` is not positive, if ``method`` is not one of the
-        three ("method must be one of"), if ``init_rate`` is given to another
-        method than ``"trapezoidal"``, if ``rate`` has no window ("acts on the
-        window of its stream") or more than one sample ("takes one rate sample
-        per step"), or if ``init`` or ``init_rate`` is not one sample of the
-        features and sequence of ``rate``.
+        At the declaration or the call, if:
+
+        * ``dt`` is not positive, or ``method`` not one of
+          :class:`IntegrationMethod` ("method must be one of");
+        * ``init`` is given to a declared state ("only a hidden state takes
+          an init"), or ``hidden`` without ``state``;
+        * ``state`` has a window of several samples and ``method`` several
+          stages ("evaluates the rate inside the step");
+        * ``rate`` has no window ("acts on the window of its stream") or more
+          than one sample ("takes one rate sample per step");
+        * ``init`` is not one sample of the features and sequence of
+          ``rate``;
+        * the layer, with ``state``, is called again ("integrates its state
+          once").
+
+        At the rollout (:meth:`Modely.loop`, :class:`Loop`), if two Integrates
+        or Derivatives have different ``dt`` ("advances every state by one
+        time step"), or if, with a method of several stages:
+
+        * the result is read in the step by another stream than an output
+          ("exists only once every stage is computed");
+        * the rate reads the state of an Integrate of another method ("keeps
+          its value at the start of the step");
+        * ``dt`` is computed from an integrated state.
+
+        Called, trained, validated or exported without a rollout, a model
+        whose step integrates by a method of several stages ("needs the
+        stages of a rollout").
     TypeError
-        If ``dt`` is not a number, if ``init`` or ``init_rate`` is not a
-        stream, a number or None, or if ``rate`` is not a stream.
+        If ``dt`` is not a number or a stream, if ``init`` is not a stream,
+        a number or None, if ``state`` is not an Input, or if ``rate`` is
+        not a stream.
 
     See Also
     --------
     IntegrateStep : The same integral along a window.
+    IntegrationMethod : The integration methods.
     Derivative : The derivative one step at a time, its inverse.
     Modely.loop : The rollout of a model declared one step at a time.
     Loop : The rollout of a one-step model.
-    Ode : One step of an ODE, with Runge-Kutta methods.
 
     Notes
     -----
-    At step :math:`k`, with :math:`y_{-1}` = ``init`` and :math:`r_{-1}` =
-    ``init_rate``, the result is, with ``"euler"`` and ``"rectangular"``:
+    At step :math:`k`, with :math:`y_{-1}` = ``init``, the result is, with
+    ``EULER``:
 
     .. math:: y_k = y_{k-1} + \Delta t \, r_k
 
-    and with ``"trapezoidal"``:
+    With ``state=x`` the rate is :math:`r = f(x)`, and a method of
+    :math:`s` stages gives the step of :class:`IntegrationMethod`. The
+    rollout evaluates the step model once per stage. During the stages:
 
-    .. math:: y_k = y_{k-1} + \frac{\Delta t}{2} \left(r_{k-1} + r_k\right)
+    * the inputs keep their value of the step;
+    * the states of a :meth:`Input.feedback`, of a :class:`Derivative` and
+      of the Integrates of another method keep their value at the start of
+      the step;
+    * the outputs take their value at the first stage, the start of the
+      step, but the result of an Integrate, which is its value at the end.
+
+    With ``EULER`` alone, there is one stage, and the step is the step model.
 
     Basic Examples
     --------------
@@ -615,7 +766,9 @@ class Integrate:
 
     >>> import keras
     >>> import numpy as np
-    >>> from nnodely import Input, Integrate, IntegrateStep, Loop, Modely, Output
+    >>> from nnodely import (
+    ...     Input, Integrate, IntegrateStep, IntegrationMethod, Loop, Modely, Output
+    ... )
     >>> a = Input("a", tw=1)
     >>> v = Integrate(dt=0.5, name="v")(a)
     >>> model = Modely("velocity", inputs=[a], outputs=[Output("v", v)]).loop().build()
@@ -639,14 +792,33 @@ class Integrate:
     >>> keras.ops.convert_to_numpy(model({"a": steps, "v0": start})["v"]).ravel()
     array([ 2.,  4.,  7., 11.], dtype=float32)
 
-    ``method="trapezoidal"`` averages each rate with the one before it, which
-    ``init_rate`` gives at the first step. The first value is
-    :math:`1 + 0.25 \cdot (2 + 2)`:
+    ``state`` gives the Input to integrate, which the rate reads, and
+    ``method`` the method. The decay :math:`x' = -x` by ``HEUN``, from the
+    first step of the data of ``x``, 1.0:
 
-    >>> v = Integrate(dt=0.5, method="trapezoidal", init=1.0, init_rate=2.0)(a)
-    >>> model = Modely("trapezoid", inputs=[a], outputs=[Output("v", v)]).loop().build()
-    >>> keras.ops.convert_to_numpy(model({"a": steps})["v"]).ravel()
-    array([2. , 3.5, 6. , 9.5], dtype=float32)
+    >>> x = Input("x", tw=1)
+    >>> x_next = Integrate(dt=0.5, method=IntegrationMethod.HEUN, state=x)(-1.0 * x)
+    >>> decay = Modely("decay", inputs=[x], outputs=[Output("x", x_next)]).loop(seq=3).build()
+    >>> keras.ops.convert_to_numpy(decay({"x": np.ones((1, 3, 1, 1))})["x"]).ravel()
+    array([0.625     , 0.390625  , 0.24414062], dtype=float32)
+
+    ``hidden=True`` makes ``state`` the model's own, which starts from
+    ``init``:
+
+    >>> y, u = Input("y", tw=1), Input("u", tw=1)
+    >>> y_next = Integrate(dt=0.5, state=y, hidden=True, init=2.0)(u)
+    >>> model = Modely("hidden", inputs=[u], outputs=[Output("y", y_next)]).loop().build()
+    >>> keras.ops.convert_to_numpy(model({"u": np.ones((1, 3, 1, 1))})["y"]).ravel()
+    array([2.5, 3. , 3.5], dtype=float32)
+
+    ``dt`` can be a stream, here one step per sample of data:
+
+    >>> h = Input("h", tw=1)
+    >>> v = Integrate(dt=h)(a)
+    >>> model = Modely("irregular", inputs=[a, h], outputs=[Output("v", v)]).loop().build()
+    >>> times = np.array([0.5, 0.25, 0.5, 0.25]).reshape(1, 4, 1, 1)
+    >>> keras.ops.convert_to_numpy(model({"a": steps, "h": times})["v"]).ravel()
+    array([1., 2., 5., 7.], dtype=float32)
 
     ``name`` names the result:
 
@@ -655,13 +827,30 @@ class Integrate:
 
     Applications
     ------------
-    A mass pushed by a force, in a one-step model rolled out by a
-    :class:`Loop`. The Loop finds the state of the layer in its body, and
-    needs no ``feedback``:
+    A mass pushed by a force, :math:`p' = v` and :math:`v' = F / m`, by
+    ``RUNGE_KUTTA_4``: exact under a force constant over the step, where
+    ``EULER`` lags one step behind on the position.
 
+    >>> from nnodely import Parameter
     >>> force = Input("force", tw=1)
+    >>> p, w = Input("p", tw=1), Input("w", tw=1)
+    >>> mass = Parameter("mass", value=2.0)
+    >>> rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    >>> p_next = Integrate(dt=0.5, method=rk4, state=p)(w)
+    >>> w_next = Integrate(dt=0.5, method=rk4, state=w)(force / mass)
+    >>> body = Modely(
+    ...     "mass", inputs=[force, p, w], outputs=[Output("p", p_next), Output("w", w_next)]
+    ... ).loop().build()
+    >>> rest = np.zeros((1, 4, 1, 1))
+    >>> result = body({"force": np.full((1, 4, 1, 1), 4.0), "p": rest, "w": rest})
+    >>> np.round(keras.ops.convert_to_numpy(result["p"]).ravel(), 4)
+    array([0.25, 1.  , 2.25, 4.  ], dtype=float32)
+
+    The same mass in a one-step model rolled out by a :class:`Loop`. The Loop
+    finds the state of the layer in its body, and needs no ``feedback``:
+
     >>> speed = Integrate(dt=0.5, name="speed")(force / 2.0)
-    >>> body = Modely("mass", inputs=[force], outputs=[Output("speed", speed)])
+    >>> body = Modely("push_step", inputs=[force], outputs=[Output("speed", speed)])
     >>> forces = Input("forces", seq=3, tw=1)
     >>> rollout = Modely(
     ...     "push", inputs=[forces], outputs=[Output("speed", Loop(f=body)(forces))]
@@ -675,14 +864,14 @@ class Integrate:
     The same samples give the same values as :class:`IntegrateStep` on a
     window:
 
-    >>> w = Input("w", tw=4)
-    >>> v_window = IntegrateStep(dt=0.5)(w)
-    >>> model = Modely("window", inputs=[w], outputs=[Output("v", v_window)]).build()
-    >>> keras.ops.convert_to_numpy(model({"w": steps.reshape(1, 4, 1)})["v"]).ravel()
+    >>> window = Input("window", tw=4)
+    >>> v_window = IntegrateStep(dt=0.5)(window)
+    >>> model = Modely("window", inputs=[window], outputs=[Output("v", v_window)]).build()
+    >>> keras.ops.convert_to_numpy(model({"window": steps.reshape(1, 4, 1)})["v"]).ravel()
     array([ 1.,  3.,  6., 10.], dtype=float32)
 
-    Built as a plain :class:`Modely`, the step reads ``init`` as the integral
-    before it: :math:`1 + 0.5 \cdot 2`.
+    Built as a plain :class:`Modely`, which has no steps, the layer reads
+    ``init`` as the integral before it: :math:`1 + 0.5 \cdot 2`.
 
     >>> v = Integrate(dt=0.5, init=1.0)(a)
     >>> model = Modely("one_step", inputs=[a], outputs=[Output("v", v)]).build()
@@ -699,38 +888,97 @@ class Integrate:
         ...
     ValueError: ...Integrate takes one rate sample per step, but the rate carries 4 time samples...
 
-    Only the trapezoidal rule reads ``init_rate``:
+    A method of several stages needs a rollout to evaluate its stages:
 
-    >>> Integrate(dt=0.5, init_rate=1.0)
+    >>> model = Modely("one_rk4_step", inputs=[x], outputs=[Output("x", x_next)]).build()
+    >>> model({"x": np.ones((1, 1, 1))})
     Traceback (most recent call last):
         ...
-    ValueError: Integrate: init_rate is the rate before the first step, which only the trapezoidal method reads, not 'euler'.
+    ValueError: ...needs the stages of a rollout...
+
+    Inside the step, the result of such an Integrate is only an output: read
+    the state instead.
+
+    >>> z = Input("z", tw=1)
+    >>> z_next = Integrate(dt=0.5, method=rk4, state=z)(-1.0 * z)
+    >>> Modely("doubled", inputs=[z], outputs=[Output("z", 2.0 * z_next)]).loop()
+    Traceback (most recent call last):
+        ...
+    ValueError: ...exists only once every stage is computed...
+
+    Only a hidden state takes an ``init``:
+
+    >>> Integrate(dt=0.5, state=Input("q", tw=1), init=1.0)
+    Traceback (most recent call last):
+        ...
+    ValueError: Integrate: only a hidden state takes an init...
 
     .. versionadded:: 2.0
+    .. versionchanged:: 2.1
+       ``state``, ``hidden``, ``dt`` as a stream, and the methods of several
+       stages, which replace ``Ode``. ``init_rate`` and the trapezoidal
+       method are removed.
     """
 
     def __init__(
         self,
-        dt: float = 1.0,
+        dt: float | Stream = 1.0,
         method: IntegrationMethod | str = IntegrationMethod.EULER,
         init: Stream | float | None = None,
-        init_rate: Stream | float | None = None,
+        state: Input | None = None,
+        hidden: bool = False,
         name: str | None = None,
     ):
         from nnodely.core.dag import _next_name
 
-        self._dt = _validate_dt(dt, "Integrate")
+        self._dt = _validate_step(dt, "Integrate")
         self._method = _validate_method(method, "Integrate")
         self._init = _validate_init("Integrate", init)
-        if (
-            init_rate is not None
-            and _METHOD_RULE[self._method] != IntegrationMethod.TRAPEZOIDAL
-        ):
-            raise ValueError(
-                "Integrate: init_rate is the rate before the first step, which "
-                f"only the trapezoidal method reads, not {self._method.value!r}."
+        if state is not None and not isinstance(state, Input):
+            got = (
+                f"the computed stream {state.name!r}"
+                if isinstance(state, Stream)
+                else f"a {type(state).__name__}"
             )
-        self._init_rate = _validate_init("Integrate", init_rate, "init_rate")
+            raise TypeError(
+                f"Integrate: state must be the Input the rate reads and "
+                f"Integrate feeds back, got {got}. Declare "
+                "it, x = Input('x', tw=1), and give state=x; to integrate a "
+                "rate that does not read its integral, leave state out."
+            )
+        if state is None and hidden:
+            raise ValueError(
+                "Integrate: hidden=True needs state=. hidden says whether the "
+                "Input given as state is left out of the inputs of the model; "
+                "without state, Integrate makes a hidden state of its own, "
+                "which starts from init. Give state=x with hidden=True, or "
+                "leave hidden out."
+            )
+        if state is not None and init is not None and not hidden:
+            raise ValueError(
+                f"Integrate: only a hidden state takes an init, and the state "
+                f"{state.name!r} is declared (hidden=False, the default): it "
+                "starts from its data, or from the init of a Loop. Give "
+                "hidden=True to start it from init, "
+                "Integrate(..., state=x, hidden=True, init=x0), or leave init "
+                "out."
+            )
+        if state is not None and state.tw is None:
+            raise ValueError(
+                f"Integrate: the state {state.name!r} has no window, "
+                f"{state.shape}, and a state holds its value at a step as one "
+                "sample. Declare the Input with tw=1."
+            )
+        if state is not None and state.tw != 1 and _stages(self._method) > 1:
+            raise ValueError(
+                f"Integrate: the state {state.name!r} has a window of "
+                f"{state.tw} samples, and {self._method.value!r} evaluates the "
+                "rate inside the step, between the samples the window holds. "
+                "Declare the Input with tw=1, or integrate it by "
+                "IntegrationMethod.EULER, which evaluates the rate once a step."
+            )
+        self._state = state
+        self._hidden = hidden
         self.name = _next_name("Integrate") if name is None else name
         self._calls = 0
 
@@ -741,7 +989,8 @@ class Integrate:
             dt=self._dt,
             method=self._method.value,
             init=self._init,
-            init_rate=self._init_rate,
+            state=self._state,
+            hidden=self._hidden,
         )
 
     def __call__(self, rate):
@@ -767,31 +1016,221 @@ class Integrate:
                 f"rate carries {rate.tw} time samples. Integrate a time window "
                 "with IntegrateStep."
             )
-        for value, name in ((self._init, "init"), (self._init_rate, "init_rate")):
-            if isinstance(value, Stream):
-                _check_history(self.name, value, rate, 1, name)
+        if isinstance(self._init, Stream):
+            _check_history(self.name, self._init, rate, 1)
+
+        if self._state is not None:
+            if self._calls:
+                raise ValueError(
+                    f"{self.name}: Integrate integrates its state "
+                    f"{self._state.name!r} once, and it is called again: a "
+                    "state has one rate. Integrate another state with another "
+                    "Integrate."
+                )
+            self._calls += 1
+            state = self._state
+            # A state with a window starts from its newest sample, and the
+            # feedback shifts the result into the window.
+            start = state if state.tw == 1 else TimeSelect(-1)(state)
+            value = IntegrateStep(dt=self._dt, method=self._method, name=self.name)(
+                start, rate
+            )
+            return state.feedback(value, init=self._init, hidden=self._hidden)
 
         # Every call integrates a rate of its own, so each has its own state.
         self._calls += 1
         call_name = self.name if self._calls == 1 else f"{self.name}_{self._calls}"
-
-        def hidden(name):
-            node = Input(name, dim=rate.dim, seq=_declared_seq(rate), tw=1)
-            node._hidden = True
-            return node
-
         # Named after the rate it integrates, as the Input a hand-written
         # feedback would read it from.
-        integral = hidden(f"{call_name}_{rate.name}")
-        history = [integral]
-        if _METHOD_RULE[self._method] == IntegrationMethod.TRAPEZOIDAL:
-            previous = hidden(f"{call_name}_{rate.name}_rate")
-            previous._feed_back(rate, init=self._init_rate)
-            history.append(previous)
-        value = IntegrateStep(method=self._method, dt=self._dt, name=call_name)(
-            *history, rate
+        integral = Input(
+            f"{call_name}_{rate.name}", dim=rate.dim, seq=_declared_seq(rate), tw=1
+        )
+        integral._hidden = True
+        value = IntegrateStep(dt=self._dt, method=self._method, name=call_name)(
+            integral, rate
         )
         return integral._feed_back(value, init=self._init)
+
+
+def _method_of(node) -> IntegrationMethod:
+    """The method of an IntegrateStep node, made by the layer or loaded."""
+    return IntegrationMethod(node._properties["method"])
+
+
+def _step_dt(node) -> float | Stream:
+    """The time step of a node of IntegrateStep or DerivativeStep: its number,
+    or the stream it reads last."""
+    dt = node._properties["dt"]
+    return node._preds[-1] if dt is None else dt
+
+
+def _integrated_method(state, update) -> IntegrationMethod | None:
+    """The method ``update`` integrates ``state`` with, when it is the step
+    of an IntegrateStep called on ``state`` (or on its newest sample) as what
+    it starts from: the state of an Integrate. None for any other update, a
+    state of a feedback."""
+    if not isinstance(update, IntegrateStep) or len(update._preds) < 2:
+        return None
+    start = update._preds[1]
+    if start is state or (isinstance(start, TimeSelect) and start._preds[0] is state):
+        return _method_of(update)
+    return None
+
+
+def _reaches(roots, targets: dict[int, Any]):
+    """The first node of ``targets``, keyed by id, that ``roots`` are
+    computed from, walking their predecessors; None if none is."""
+    seen: set[int] = set()
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if id(node) in targets:
+            return targets[id(node)]
+        stack.extend(node._preds)
+    return None
+
+
+def _check_integration(
+    pairs: list,
+    nodes: list,
+    same: Callable[[Any, Any], bool],
+    who: str,
+) -> None:
+    """Refuse a rollout whose integrated states cannot advance together.
+
+    ``pairs`` are the states of the rollout with the stream each is fed back
+    with, ``nodes`` the graph of its step model, ``same`` tells whether two
+    streams of the step are one, and ``who`` names the rollout in the errors.
+    """
+    integrated = {
+        id(state): (state, update, method)
+        for state, update in pairs
+        if (method := _integrated_method(state, update)) is not None
+    }
+
+    # Every state advances by one time step: the step of an Integrate, or of
+    # the DerivativeStep that reads the past a Derivative keeps.
+    states = {id(state) for state, _ in pairs}
+    steps = [(state, update) for state, update, _ in integrated.values()] + [
+        (node._preds[1], node)
+        for node in nodes
+        if isinstance(node, DerivativeStep)
+        and len(node._preds) > 1
+        and id(node._preds[1]) in states
+    ]
+    for (state, step), (other, other_step) in zip(steps, steps[1:]):
+        dt, other_dt = _step_dt(step), _step_dt(other_step)
+        streams = isinstance(dt, Stream), isinstance(other_dt, Stream)
+        if streams == (True, True) and same(dt, other_dt):
+            continue
+        if streams == (False, False) and dt == other_dt:
+            continue
+        shown = [
+            value.name if isinstance(value, Stream) else value
+            for value in (dt, other_dt)
+        ]
+        raise ValueError(
+            f"{who} advances every state by one time step, and the step of "
+            f"{state.name!r} is {shown[0]!r}, that of {other.name!r} "
+            f"{shown[1]!r}. Give every Integrate and Derivative of the step "
+            "the same dt."
+        )
+
+    staged = {
+        key: (state, update, method)
+        for key, (state, update, method) in integrated.items()
+        if _stages(method) > 1
+    }
+    updates = {id(update) for _, update, _ in integrated.values()}
+
+    # A method of several stages integrates only the update of a state: an
+    # IntegrateStep of one elsewhere would take one Euler step.
+    for node in nodes:
+        if (
+            isinstance(node, IntegrateStep)
+            and _stages(_method_of(node)) > 1
+            and id(node) not in updates
+        ):
+            raise ValueError(
+                f"{who}: {node.name!r} integrates by "
+                f"{_method_of(node).value!r}, whose stages a rollout evaluates "
+                "for the update of a state alone, "
+                "Integrate(dt=..., method=..., state=x)(rate). Give it a state, "
+                "or integrate it by IntegrationMethod.EULER."
+            )
+
+    readers: dict[int, list] = {}
+    for node in nodes:
+        for pred in node._preds:
+            readers.setdefault(id(pred), []).append(node)
+    others = {key: (state, method) for key, (state, _, method) in integrated.items()}
+    for state, update, method in staged.values():
+        # The result is the value at the end of the step: only the output the
+        # rollout replaces with it reads it.
+        reader = next(
+            (
+                node
+                for node in readers.get(id(update), [])
+                if not isinstance(node, Output)
+            ),
+            None,
+        )
+        if reader is not None:
+            owner = next((s for s, u, _ in integrated.values() if u is reader), None)
+            shown = (
+                f"the Integrate of {owner.name!r}"
+                if owner is not None
+                else repr(reader.name)
+            )
+            raise ValueError(
+                f"{who}: {shown} reads the result of the Integrate of "
+                f"{state.name!r}, its value at the end of the step by "
+                f"{method.value!r}, which exists only once every stage is "
+                f"computed. Read the state {state.name!r} instead, or, to read "
+                f"that value within the step, integrate {state.name!r} by "
+                "IntegrationMethod.EULER, as every Integrate whose rate "
+                "reads it."
+            )
+        outputs = [
+            node for node in readers.get(id(update), []) if isinstance(node, Output)
+        ]
+        if len(outputs) > 1:
+            raise ValueError(
+                f"{who}: the result of the Integrate of {state.name!r} is "
+                f"given as {len(outputs)} outputs, "
+                f"{sorted(node.name for node in outputs)}, and the rollout "
+                f"gives its value at the end of the step by {method.value!r} "
+                "to one only. Give it as one output."
+            )
+        rate = update._preds[0]
+        found = _reaches(
+            [rate],
+            {key: value for key, value in others.items() if value[1] != method},
+        )
+        if found is not None:
+            other, other_method = found
+            raise ValueError(
+                f"{who}: the rate of {state.name!r}, integrated by "
+                f"{method.value!r}, reads {other.name!r}, integrated by "
+                f"{other_method.value!r}. During the stages of "
+                f"{method.value!r}, {other.name!r} keeps its value at the "
+                f"start of the step, so {state.name!r} would be integrated by "
+                "the Euler rule. Integrate both by one method."
+            )
+        dt = _step_dt(update)
+        if isinstance(dt, Stream):
+            found = _reaches([dt], others)
+            if found is not None:
+                raise ValueError(
+                    f"{who}: the time step {dt.name!r} of {state.name!r} is "
+                    f"computed from the integrated state {found[0].name!r}, "
+                    "which moves during the stages of the step: compute it "
+                    "from inputs and other states, or integrate by "
+                    "IntegrationMethod.EULER."
+                )
 
 
 # ======================================================================

@@ -22,7 +22,9 @@ from nnodely import (
     Floor,
     Fuzzify,
     GELU,
+    Integrate,
     IntegrateStep,
+    IntegrationMethod,
     Interpolation,
     Log,
     Log10,
@@ -30,7 +32,6 @@ from nnodely import (
     Modely,
     Input,
     Negative,
-    Ode,
     Output,
     Fir,
     LeakyReLU,
@@ -982,9 +983,10 @@ def _integrate_model():
     velocity = IntegrateStep(dt=dt)(0.2, acceleration)
     relations = {
         "i_euler": IntegrateStep(method="euler", dt=dt)(window),
-        "i_trapezoidal": IntegrateStep(method="trapezoidal", dt=dt / 2)(state, window),
-        "i_rectangular": IntegrateStep(method="rectangular", dt=dt)(1.5, window),
-        "i_position": IntegrateStep(method="trapezoidal", dt=dt)(-0.3, velocity),
+        "i_half_dt": IntegrateStep(dt=dt / 2)(state, window),
+        "i_init": IntegrateStep(dt=dt)(1.5, window),
+        "i_position": IntegrateStep(dt=dt)(-0.3, velocity),
+        "i_dt_stream": IntegrateStep(dt=x0)(state, window),
         # Integrating the backward difference with the same initial condition
         # gives the signal back.
         "i_inverse": IntegrateStep(dt=dt)(x0, DerivativeStep(dt=dt)(x0, signal)),
@@ -996,21 +998,29 @@ def _integrate_model():
     ).build()
 
 
-def _ode_step_model():
-    position = Input("ode_step_p", dim=1, tw=1)
-    velocity = Input("ode_step_v", dim=1, tw=1)
-    stiffness = Parameter("ode_step_k", value=[2.0])
-    damping = Constant("ode_step_c", value=[0.3])
+def _runge_kutta_rollout_model():
+    position = Input("rk_rollout_p", dim=1, tw=1)
+    velocity = Input("rk_rollout_v", dim=1, tw=1)
+    stiffness = Parameter("rk_rollout_k", value=[2.0])
+    damping = Constant("rk_rollout_c", value=[0.3])
+    method = IntegrationMethod.RUNGE_KUTTA_4
 
-    def field(p, v):
-        return [v, -1.0 * stiffness * p - damping * v]
-
-    p_next, v_next = Ode(field, [position, velocity], dt=0.1, method="rk4")
-    return Modely(
-        "ode_step",
-        inputs=[position, velocity],
-        outputs=[Output("ode_step_p_next", p_next), Output("ode_step_v_next", v_next)],
-    ).build()
+    p_next = Integrate(dt=0.1, method=method, state=position)(velocity)
+    v_next = Integrate(dt=0.1, method=method, state=velocity)(
+        -1.0 * stiffness * position - damping * velocity
+    )
+    return (
+        Modely(
+            "rk_rollout",
+            inputs=[position, velocity],
+            outputs=[
+                Output("rk_rollout_p_next", p_next),
+                Output("rk_rollout_v_next", v_next),
+            ],
+        )
+        .loop(seq=5)
+        .build()
+    )
 
 
 def _composition_model():
@@ -1076,9 +1086,7 @@ def _loop_trajectory_model():
         "loop_traj_damping", value=[0.5]
     ) * TimeSelect(idx=-1)(DerivativeStep(dt=dt)(window))
     velocity_step = IntegrateStep(dt=dt)(velocity, acceleration)
-    position_step = IntegrateStep(method="trapezoidal", dt=dt)(
-        TimeSelect(idx=-1)(window), velocity_step
-    )
+    position_step = IntegrateStep(dt=dt)(TimeSelect(idx=-1)(window), velocity_step)
     position_next = Output("loop_traj_position_next", position_step)
     velocity_next = Output("loop_traj_velocity_next", velocity_step)
     body = Modely(
@@ -1180,19 +1188,21 @@ def _shared_body_model():
     ).build()
 
 
-def _ode_loop_model():
-    x = Input("ode_loop_x", dim=1, tw=1)
-    rate = Parameter("ode_loop_rate", value=[1.0])
+def _runge_kutta_loop_model():
+    x = Input("rk_loop_x", dim=1, tw=1)
+    rate = Parameter("rk_loop_rate", value=[1.0])
     body_output = Output(
-        "ode_loop_next",
-        Ode(lambda state: -1.0 * rate * state, x, 0.05, method="rk4"),
+        "rk_loop_next",
+        Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(
+            -1.0 * rate * x
+        ),
     )
-    body = Modely("ode_loop_body", inputs=[x], outputs=[body_output]).build()
+    body = Modely("rk_loop_body", inputs=[x], outputs=[body_output])
 
-    seed = Input("ode_loop_seed", dim=1, seq=6, tw=1)
-    loop = Loop(f=body, feedback={x: body_output}, name="ode_loop", init={x: seed})()
+    seed = Input("rk_loop_seed", dim=1, seq=6, tw=1)
+    loop = Loop(f=body, name="rk_loop", init={x: seed})()
     return Modely(
-        "ode_loop", inputs=[seed], outputs=[Output("ode_loop_out", loop)]
+        "rk_loop", inputs=[seed], outputs=[Output("rk_loop_out", loop)]
     ).build()
 
 
@@ -1259,13 +1269,13 @@ _LAYER_SUITE = pytest.mark.parametrize(
         _fuzzy_local_model,
         _derivative_model,
         _integrate_model,
-        _ode_step_model,
+        _runge_kutta_rollout_model,
         _composition_model,
         _loop_final_state_model,
         _loop_trajectory_model,
         _nested_loop_model,
         _shared_body_model,
-        _ode_loop_model,
+        _runge_kutta_loop_model,
         _complete_vehicle_model,
     ],
     ids=lambda factory: factory.__name__.strip("_").removesuffix("_model"),
@@ -2639,7 +2649,7 @@ def test_options_given_as_members_save_as_their_strings(tmp_path):
     # Every option enum is a StrEnum: a model declared with its members saves
     # the strings a model declared with the strings saves, and loads back.
     x, g = nn.Input("opt_x", tw=4), nn.Input("opt_g", tw=1)
-    integral = nn.IntegrateStep(method=nn.IntegrationMethod.TRAPEZOIDAL, dt=0.1)(x)
+    integral = nn.IntegrateStep(method=nn.IntegrationMethod.EULER, dt=0.1)(x)
     curve = nn.Interpolation(
         [0.0, 1.0, 2.0], [0.0, 1.0, 4.0], mode=nn.InterpolationMode.POLYNOMIAL
     )(g)
@@ -2655,7 +2665,7 @@ def test_options_given_as_members_save_as_their_strings(tmp_path):
     ).build()
     model.save(tmp_path / "options")
     saved = (tmp_path / "options" / "model.json").read_text()
-    assert '"method": "trapezoidal"' in saved
+    assert '"method": "euler"' in saved
     assert '"mode": "polynomial"' in saved
     for enum in ("IntegrationMethod", "InterpolationMode", "MembershipName"):
         assert enum not in saved
@@ -2732,15 +2742,17 @@ def _cov_local_model():
     )
 
 
-def _cov_ode_step():
-    th, om = nn.Input("cov_ode_th", tw=1), nn.Input("cov_ode_om", tw=1)
-    g = nn.Parameter("cov_ode_g", value=5.0)
-    th1, om1 = nn.Ode(lambda a, b: (b, -g * nn.Sin(a)), [th, om], dt=0.05)
+def _cov_runge_kutta_rollout():
+    th, om = nn.Input("cov_rk_th", tw=1), nn.Input("cov_rk_om", tw=1)
+    g = nn.Parameter("cov_rk_g", value=5.0)
+    method = nn.IntegrationMethod.RUNGE_KUTTA_4
+    th1 = nn.Integrate(dt=0.05, method=method, state=th)(om)
+    om1 = nn.Integrate(dt=0.05, method=method, state=om)(-g * nn.Sin(th))
     return nn.Modely(
-        "cov_ode",
+        "cov_rk",
         inputs=[th, om],
-        outputs=[nn.Output("cov_ode_th1", th1), nn.Output("cov_ode_om1", om1)],
-    )
+        outputs=[nn.Output("cov_rk_th1", th1), nn.Output("cov_rk_om1", om1)],
+    ).loop()
 
 
 def _cov_gradient(kind):
@@ -2799,21 +2811,19 @@ def _cov_loop(kind):
     return pytest.param(build, id=kind)
 
 
-def _cov_ode_loop():
+def _cov_runge_kutta_loop():
     th, om = nn.Input("cov_ol_th", tw=1), nn.Input("cov_ol_om", tw=1)
-    th1, om1 = nn.Ode(lambda a, b: (b, -5.0 * nn.Sin(a)), [th, om], dt=0.05)
+    method = nn.IntegrationMethod.RUNGE_KUTTA_4
+    th1 = nn.Integrate(dt=0.05, method=method, state=th)(om)
+    om1 = nn.Integrate(dt=0.05, method=method, state=om)(-5.0 * nn.Sin(th))
     step = nn.Modely(
         "cov_ol_step",
         inputs=[th, om],
         outputs=[nn.Output("cov_ol_th1", th1), nn.Output("cov_ol_om1", om1)],
-    ).build()
+    )
     t0 = nn.Input("cov_ol_t0", seq=_COVERAGE_STEPS, tw=1)
     o0 = nn.Input("cov_ol_o0", seq=_COVERAGE_STEPS, tw=1)
-    a, b = nn.Loop(
-        f=step,
-        feedback={"cov_ol_th": "cov_ol_th1", "cov_ol_om": "cov_ol_om1"},
-        init={"cov_ol_th": t0, "cov_ol_om": o0},
-    )()
+    a, b = nn.Loop(f=step, init={"cov_ol_th": t0, "cov_ol_om": o0})()
     return nn.Modely(
         "cov_ol",
         inputs=[t0, o0],
@@ -2834,7 +2844,7 @@ def _cov_rollout():
 
 def _cov_rollout_layer_states():
     acc = nn.Input("cov_mls_acc", tw=1)
-    v = nn.Integrate(dt=0.1, method="trapezoidal")(acc)
+    v = nn.Integrate(dt=0.1, method=nn.IntegrationMethod.HEUN)(acc)
     d = nn.Derivative(dt=0.1)(acc)
     f = nn.Fir()(nn.Buffer(tw=3)(acc))
     outputs = [
@@ -3000,12 +3010,12 @@ _ONNX_COVERAGE = [
                 x
             ),
             "integrate_step": lambda x: nn.IntegrateStep(dt=0.1)(1.0, x),
-            "integrate_step_trapezoidal": lambda x: nn.IntegrateStep(
-                method="trapezoidal", dt=0.1
-            )(0.0, 0.0, x),
+            "integrate_step_dt_stream": lambda x: nn.IntegrateStep(
+                dt=nn.TimeSelect(-1)(x)
+            )(0.0, x),
         }.items()
     ),
-    pytest.param(_cov_ode_step, id="cov_ode_rk4_step"),
+    pytest.param(_cov_runge_kutta_rollout, id="cov_runge_kutta_rollout"),
     _cov_gradient("sin"),
     _cov_gradient("tanh"),
     _cov_gradient("order2"),
@@ -3013,7 +3023,7 @@ _ONNX_COVERAGE = [
     _cov_loop("loop_fixed"),
     _cov_loop("loop_last"),
     _cov_loop("loop_dynamic"),
-    pytest.param(_cov_ode_loop, id="cov_ode_in_loop"),
+    pytest.param(_cov_runge_kutta_loop, id="cov_runge_kutta_in_loop"),
     pytest.param(_cov_rollout, id="cov_rollout"),
     pytest.param(
         _cov_rollout_layer_states, id="cov_rollout_integrate_derivative_buffer"

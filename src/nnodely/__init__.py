@@ -305,7 +305,6 @@ from nnodely.layers.partitions import (
     TimeSelect,
 )
 from nnodely.layers.batchnorm import BatchNorm
-from nnodely.layers.ode import Ode, OdeMethod
 from nnodely.layers.activations import (
     ELU,
     GELU,
@@ -405,8 +404,6 @@ __all__ = [
     "SeqReverse",
     "Range",
     "BatchNorm",
-    "Ode",
-    "OdeMethod",
     "ReLU",
     "LeakyReLU",
     "ELU",

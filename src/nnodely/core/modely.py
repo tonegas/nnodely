@@ -49,6 +49,7 @@ from nnodely.core.dataloader import DataLoader
 import numpy as np
 
 from nnodely.layers.output import Output, Outputs
+from nnodely.layers.calculus import IntegrateStep, _method_of, _stages
 from nnodely.layers.input import Input, Inputs
 from nnodely.core.layer import Layer, _claim_keras_name, _refuse_uncalled
 
@@ -429,6 +430,9 @@ class Modely:
         )
         self._jit_compile: str | bool = "auto"  # see the jit_compile property
         self._inference_inputs = []  # List of Input nodes the declared outputs read (no minimizer-only input)
+        # The IntegrateSteps of the built graph that integrate by a method of
+        # several stages, which only a rollout evaluates.
+        self._staged: list[str] = []
         # Inputs the data may leave out: they read zeros.
         self._optional_inputs: set[Input] = set()
         # Set by build(): the key every Input and output has in the Keras
@@ -614,6 +618,7 @@ class Modely:
         # a minimizer reads, such as a target, is neither needed nor passed on.
         if self._keras_inference_model is None:
             raise ValueError("Model is not built. Call build() before calling it.")
+        self._check_one_step()
         read = [(self._original(node), node.name) for node in self._inference_inputs]
         given = [(node, key) for node, key in read if node in inputs]
         left_out = [(node, key) for node, key in read if node not in inputs]
@@ -713,6 +718,19 @@ class Modely:
             raise ValueError(
                 f"Model {self.name!r} was built before some of its names "
                 f"changed - {', '.join(renamed)}: build it again to use them."
+            )
+
+    def _check_one_step(self) -> None:
+        """Refuse to run the model one step at a time, without a rollout,
+        while it integrates by a method of several stages: only the rollout
+        evaluates its stages."""
+        if self._staged:
+            raise ValueError(
+                f"Model {self.name!r} integrates {self._staged} by a method of "
+                "several stages, which needs the stages of a rollout: run the "
+                "model rolled out, model.loop() or a Loop (model.loop(seq=1) "
+                "for one step from states read from the data), or integrate by "
+                "IntegrationMethod.EULER."
             )
 
     def _check_block_input(self, node: Input, stream) -> None:
@@ -1325,6 +1343,13 @@ class Modely:
             **{id(node): node.name for node in self._outputs},
         }
         self._train_inputs = train_inputs
+        self._staged = sorted(
+            {
+                node.name
+                for node in flat_order
+                if isinstance(node, IntegrateStep) and _stages(_method_of(node)) > 1
+            }
+        )
         self._keras_model = model
         self._inference_inputs = inference_inputs
         self._keras_inference_model = inference_model
@@ -2543,6 +2568,7 @@ class Modely:
         """
         if self._keras_model is not None:
             self._check_names_built()
+            self._check_one_step()
         return validation.validate(self, val_data, verbose=verbose)
 
     def _training_arrays(self, data: DataLoader) -> tuple[dict, np.ndarray | None]:
@@ -2799,6 +2825,7 @@ class Modely:
         if not self._keras_model:
             raise ValueError("Model is not built. Call build() before training.")
         self._check_names_built()
+        self._check_one_step()
 
         resolved_optimizer = _resolve_optimizer(optimizer, lr, optimizer_kwargs)
         logged = [

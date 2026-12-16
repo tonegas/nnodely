@@ -13,9 +13,9 @@ error messages. Where a method name uses another word, as ``minimize`` and
       ``method`` of :class:`~nnodely.IntegrateStep`. Each set is a
       ``StrEnum`` of the module that uses it, such as
       :class:`~nnodely.IntegrationMethod`: its members are the strings
-      themselves, so ``method="trapezoidal"`` and
-      ``method=IntegrationMethod.TRAPEZOIDAL`` are the same, and the model
-      saves the string. The others are :class:`~nnodely.OdeMethod`,
+      themselves, so ``method="heun"`` and
+      ``method=IntegrationMethod.HEUN`` are the same, and the model
+      saves the string. The others are
       :class:`~nnodely.InterpolationMode`, :class:`~nnodely.MembershipName`,
       :class:`~nnodely.EquationFunction` and :class:`~nnodely.OnShort`. ``seq`` is no option: a number, or ``"dyn"``
       for a dynamic sequence.
@@ -87,7 +87,18 @@ error messages. Where a method name uses another word, as ``minimize`` and
       :meth:`Input.feedback() <nnodely.Input.feedback>`, or with the
       ``feedback`` of a :class:`~nnodely.Loop`. A state is declared among the
       inputs of its model, or hidden, ``hidden=True``: the model's own memory,
-      which starts from its ``init``.
+      which starts from its ``init``. A state an :class:`~nnodely.Integrate`
+      advances by its rate, ``Integrate(dt=..., method=..., state=x)(rate)``,
+      is *integrated*: it moves through the :term:`stages <stage>` of the
+      step. The others are *discrete*: they keep their value until the end of
+      the step.
+
+   stage
+      One evaluation of the :term:`body` within a :term:`step`, at the
+      integrated states the method of integration gives it. A method of
+      several stages, such as ``IntegrationMethod.RUNGE_KUTTA_4``, combines
+      the rates of its stages into the update of each integrated state; the
+      discrete states and the inputs keep their value of the step.
 
    body
       The one-step model a :class:`~nnodely.Loop` or
