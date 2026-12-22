@@ -2,6 +2,7 @@ from numbers import Integral
 from typing import Any
 
 from nnodely.core.dag import Table
+from nnodely.core.checks import _checked_float, _checked_name
 from nnodely.core.layer import Layer
 from nnodely.core.shape import _same_steps
 from nnodely.core.stream import Stream
@@ -37,7 +38,7 @@ def _dimension(name: str, dim) -> tuple[int, ...]:
     sizes = _positive_sizes(dim)
     if not sizes:
         raise ValueError(
-            f"{name}: dim is the size of each feature axis, an int or a tuple of "
+            f"{name}: dim is the size of each feature axis, an integer or a tuple of "
             f"them, each at least 1; got {dim!r}."
         )
     return sizes
@@ -77,15 +78,10 @@ def _window(name: str, tw) -> tuple[int, int] | None:
 
 
 def _validate_init(owner: str, init, name: str = "init"):
-    """The value before the first step, as configured: a Stream, a number or None."""
+    """The value before the first step, as configured: a stream, a number or None."""
     if init is None or isinstance(init, Stream):
         return init
-    if isinstance(init, bool) or not isinstance(init, (int, float)):
-        raise TypeError(
-            f"{owner}: {name} must be a Stream, a number or None, got "
-            f"{type(init).__name__}."
-        )
-    return float(init)
+    return _checked_float(owner, name, init, what="a stream, a number or None")
 
 
 def _check_history(owner: str, init, signal, past: int, name: str = "init") -> None:
@@ -366,6 +362,7 @@ class Input(Stream):
         seq: int | str | tuple[int | str, ...] | None = None,
         tw: int | tuple[int, int] | None = None,
     ):
+        _checked_name("Input", name)
         sequence = _sequence(name, seq)
         window = _window(name, tw)
         if sequence and window is None:

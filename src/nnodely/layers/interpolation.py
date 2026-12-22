@@ -5,6 +5,7 @@ from enum import StrEnum
 import keras
 import numpy as np
 
+from nnodely.core.checks import _refuse
 from nnodely.core.layer import Layer
 
 
@@ -40,9 +41,16 @@ class InterpolationMode(StrEnum):
     POLYNOMIAL = "polynomial"
 
 
+def _points(label: str, points) -> np.ndarray:
+    try:
+        return np.asarray(points, dtype=np.float64)
+    except (TypeError, ValueError):
+        _refuse(TypeError, "Interpolation", label, "a list of numbers", points)
+
+
 def _prepare_points(x_points, y_points, mode):
-    x_values = np.asarray(x_points, dtype=np.float64)
-    y_values = np.asarray(y_points, dtype=np.float64)
+    x_values = _points("x_points", x_points)
+    y_values = _points("y_points", y_points)
 
     if x_values.ndim != 1 or y_values.ndim != 1:
         raise ValueError("Interpolation points must be one-dimensional.")
@@ -196,6 +204,8 @@ class Interpolation(Layer):
         are equal ("must contain unique values"); if the points are not
         flat lists ("must be one-dimensional"). When the layer is called on
         several streams ("automatic output shape inference failed").
+    TypeError
+        If a point is not a number ("x_points is a list of numbers").
 
     See Also
     --------

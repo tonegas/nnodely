@@ -690,7 +690,7 @@ def test_get_samples_never_crosses_into_the_next_simulation():
 def test_get_samples_rejects_invalid_requests():
     data = DataLoader(_samples_model(), source=_SAMPLES_DIR, format=_SAMPLES_FORMAT)
 
-    with pytest.raises(ValueError, match="positive integer"):
+    with pytest.raises(ValueError, match="n is a positive integer, got 0"):
         data.get_samples(0)
     with pytest.raises(ValueError, match="missing.csv"):
         data.get_samples(2, simulation="missing.csv")

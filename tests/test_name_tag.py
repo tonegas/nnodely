@@ -21,9 +21,13 @@ import pytest
 import nnodely
 from conftest import to_numpy
 from nnodely import (
+    Constant,
     DataLoader,
+    EquationLearner,
     Fir,
     Gradient,
+    Linear,
+    LocalModel,
     Loop,
     Input,
     Integrate,
@@ -1147,3 +1151,52 @@ def test_two_undeclared_inputs_of_one_name_are_both_listed():
     first, second = Input("und_x", tw=1), Input("und_x", tw=1)
     with pytest.raises(ValueError, match=r"reads the Inputs \['und_x', 'und_x'\]"):
         Modely("und_model", inputs=[], outputs=[Output("und_y", first + second)])
+
+
+@pytest.mark.parametrize(
+    "make, error, message",
+    [
+        (lambda: Linear(name=5), TypeError, "Linear: name is a string, got 5"),  # type: ignore[arg-type]
+        (
+            lambda: Fir(name="a/b"),
+            ValueError,
+            "Fir: name is a non-empty string without '/', got 'a/b'",
+        ),
+        (
+            lambda: Linear(name=""),
+            ValueError,
+            "Linear: name is a non-empty string without '/', got ''",
+        ),
+        (
+            lambda: Input("a/b"),
+            ValueError,
+            "Input: name is a non-empty string without '/'",
+        ),
+        (lambda: Input(5), TypeError, "Input: name is a string, got 5"),  # type: ignore[arg-type]
+        (
+            lambda: Parameter("a/b", value=1.0),
+            ValueError,
+            "Parameter: name is a non-empty string",
+        ),
+        (
+            lambda: Constant("", value=1.0),
+            ValueError,
+            "Constant: name is a non-empty string",
+        ),
+        (
+            lambda: Integrate(name="a/b"),
+            ValueError,
+            "Integrate: name is a non-empty string",
+        ),
+        (lambda: LocalModel(name=5), TypeError, "LocalModel: name is a string, got 5"),  # type: ignore[arg-type]
+        (
+            lambda: EquationLearner(["sin"], name="a/b"),
+            ValueError,
+            "EquationLearner: name is a non-empty string",
+        ),
+    ],
+)
+def test_a_name_keras_takes_is_a_non_empty_string_without_a_slash(make, error, message):
+    # Keras names its layers and inputs after it, and refuses a "/" in them.
+    with pytest.raises(error, match=message):
+        make()

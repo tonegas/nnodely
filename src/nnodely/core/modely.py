@@ -6,6 +6,7 @@ from typing import Any, Callable, Literal, cast
 
 from nnodely import constraints
 from nnodely.core import export, validation
+from nnodely.core.checks import _checked_bool, _checked_float, _checked_int
 from nnodely.core.dag import (
     _free_name,
     _toposort,
@@ -823,12 +824,15 @@ class Modely:
         ------
         ValueError
             If the model reads no fed-back Input ("reads no fed-back Input").
-            If ``seq`` is not a positive int or None ("seq is a positive
-            int"). If an input has no window ("declare it with tw=1"). If the
-            stream a hidden state is fed back with reads an Input the model
-            does not declare ("without declaring them"). If a declared
-            fed-back Input also gets an initial value from the call of a
-            block ("is among the inputs").
+            If ``seq`` is below 1 ("seq of loop() is a positive integer"). If
+            an input has no window ("declare it with tw=1"). If the stream a
+            hidden state is fed back with reads an Input the model does not
+            declare ("without declaring them"). If a declared fed-back Input
+            also gets an initial value from the call of a block ("is among
+            the inputs").
+        TypeError
+            If ``seq`` is neither an integer nor None ("seq of loop() is a
+            positive integer").
 
         See Also
         --------
@@ -975,12 +979,13 @@ class Modely:
         """
         from nnodely.layers.loop import Loop, _Step
 
-        if seq is not None and (
-            isinstance(seq, bool) or not isinstance(seq, int) or seq < 1
-        ):
-            raise ValueError(
-                f"Model {self.name!r}: the seq of loop() is a positive int, or "
-                f"None for the length of the data, got {seq!r}."
+        if seq is not None:
+            _checked_int(
+                f"Model {self.name!r}",
+                "the seq of loop()",
+                seq,
+                minimum=1,
+                what="a positive integer, or None for the length of the data",
             )
 
         # This model is the step; the one Loop feeds back every Input it
@@ -1534,7 +1539,8 @@ class Modely:
         ValueError
             If ``name`` is not a non-empty string ("A minimizer name is a
             non-empty string"). If ``loss`` is unknown ("Unknown or invalid Keras loss"). If ``gain``
-            is negative or not finite ("must be finite and not negative").
+            is negative or not finite ("gain is a finite non-negative
+            number").
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
@@ -2684,16 +2690,18 @@ class Modely:
         ValueError
             If the model has no objective ("No minimizers defined. Call
             minimize() before train()"), or is not built ("Call build()
-            before training"). If ``epochs`` or ``batch_size`` is not a
-            positive integer, or ``lr`` is negative. If the data is empty, or
-            lacks an Input the model reads ("which the data does not hold").
-            If the optimizer name is unknown ("The supported optimizers
-            are"), or ``optimizer_kwargs`` holds ``"learning_rate"``. If early
-            stopping monitors a quantity training does not log ("which
-            training does not log").
+            before training"). If ``epochs`` or ``batch_size`` is below 1,
+            or ``lr`` is negative ("lr is a non-negative number"). If the
+            data is empty, or lacks an Input the model reads ("which the data
+            does not hold"). If the optimizer name is unknown ("The supported
+            optimizers are"), or ``optimizer_kwargs`` holds
+            ``"learning_rate"``. If early stopping monitors a quantity
+            training does not log ("which training does not log").
         TypeError
-            If ``train_data`` is not a :class:`DataLoader`, ``shuffle`` or
-            ``verbose`` is not a bool, or ``early_stopping`` has another type.
+            If ``train_data`` is not a :class:`DataLoader`, ``epochs`` or
+            ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
+            ``verbose`` not ``True`` or ``False``, or ``early_stopping`` has
+            another type.
 
         See Also
         --------
@@ -2804,15 +2812,11 @@ class Modely:
         """
         if not self._minimizers:
             raise ValueError("No minimizers defined. Call minimize() before train().")
-        for argument, value in (("epochs", epochs), ("batch_size", batch_size)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{argument} is a positive integer, got {value!r}.")
-        if not isinstance(lr, (int, float)) or isinstance(lr, bool) or lr < 0:
-            raise ValueError(f"lr is a non-negative number, got {lr!r}.")
-        if not isinstance(shuffle, bool):
-            raise TypeError(f"shuffle is True or False, got {shuffle!r}.")
-        if not isinstance(verbose, bool):
-            raise TypeError(f"verbose is True or False, got {verbose!r}.")
+        epochs = _checked_int("", "epochs", epochs, minimum=1)
+        batch_size = _checked_int("", "batch_size", batch_size, minimum=1)
+        lr = _checked_float("", "lr", lr, minimum=0)
+        shuffle = _checked_bool("", "shuffle", shuffle)
+        verbose = _checked_bool("", "verbose", verbose)
         if not hasattr(train_data, "as_dict"):
             raise TypeError(
                 f"train_data is a DataLoader, got {type(train_data).__name__}: "
@@ -3353,9 +3357,9 @@ class Modely:
             The name of the file. ``None`` names it after the model. The
             suffix ``.onnx`` is added when missing.
         batch_size : int, default 1
-            The number of samples the file computes at once, a positive int.
+            The number of samples the file computes at once, a positive integer.
         seq : int or None, default None
-            The length of every sequence of dynamic length, a positive int.
+            The length of every sequence of dynamic length, a positive integer.
             Needed when the model reads one, unused otherwise.
         opset_version : int or None, default None
             The version of the ONNX operator set the file declares. A runtime
@@ -3369,9 +3373,12 @@ class Modely:
         ------
         ValueError
             If the model is not built ("Call build() before export_onnx()").
-            If ``batch_size`` or ``seq`` is not a positive int ("is a
-            positive int"). If the model reads a sequence of dynamic length
-            and ``seq`` is None ("give its length").
+            If ``batch_size`` or ``seq`` is below 1 ("is a positive integer").
+            If the model reads a sequence of dynamic length and ``seq`` is
+            None ("give its length").
+        TypeError
+            If ``batch_size`` or ``seq`` is not an integer ("is a positive
+            integer").
         ImportError
             If the converter of the backend is missing, nnodely installed
             without its backend extra ("comes with the backend").

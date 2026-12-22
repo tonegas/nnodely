@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, cast
 
@@ -9,6 +9,7 @@ import keras
 import numpy as np
 
 from nnodely.core.dag import _next_name
+from nnodely.core.checks import _checked_bool, _checked_float, _is_number, _refuse
 from nnodely.core.layer import Layer
 from nnodely.core.shape import expand_to_rank
 from nnodely.core.stream import Stream, _class_path, _registered_class
@@ -178,7 +179,7 @@ class Triangular(_Bump):
     Raises
     ------
     ValueError
-        If ``radius`` is negative ("radius must not be negative"), is a
+        If ``radius`` is negative ("radius is a non-negative number"), is a
         sequence of other than two numbers ("radius is a number or a (left,
         right) pair"), or is a stream other than a Parameter of dim ``(1,)``
         or ``(2,)`` without a window ("a radius stream is a Parameter of dim
@@ -352,7 +353,7 @@ class Rectangular(_Bump):
     Raises
     ------
     ValueError
-        If ``radius`` is negative ("radius must not be negative"), is a
+        If ``radius`` is negative ("radius is a non-negative number"), is a
         sequence of other than two numbers ("radius is a number or a (left,
         right) pair"), or is a stream other than a Parameter of dim ``(1,)``
         or ``(2,)`` without a window ("a radius stream is a Parameter").
@@ -498,7 +499,7 @@ class Gaussian(_Bump):
     Raises
     ------
     ValueError
-        If ``sigma`` is 0 or negative ("sigma must be positive"), is not a
+        If ``sigma`` is 0 or negative ("sigma is a positive number"), is not a
         number ("sigma is a number or a Parameter"), or is a stream other than
         a Parameter of dim ``(1,)`` without a window ("a sigma stream is a
         Parameter of dim (1,), without a window").
@@ -605,20 +606,24 @@ def _width(width, owner: str, label: str, pair: bool) -> list[float] | Stream:
                 f"{width.name!r}, {width.shape}."
             )
         return width
-    if isinstance(width, (int, float)):
+    if _is_number(width):
         values = [float(width)] * 2
-    elif pair:
+    elif (
+        pair
+        and isinstance(width, (list, tuple, np.ndarray))
+        and len(width) == 2
+        and all(_is_number(value) for value in width)
+    ):
         values = [float(value) for value in width]
-        if len(values) != 2:
-            raise ValueError(
-                f"{owner}: radius is a number or a (left, right) pair, got {width}."
-            )
+    elif pair:
+        _refuse(ValueError, owner, label, "a number or a (left, right) pair", width)
     else:
-        raise ValueError(f"{owner}: {label} is a number or a Parameter, got {width}.")
-    if pair and min(values) < 0:
-        raise ValueError(f"{owner}: radius must not be negative, got {width}.")
-    if not pair and values[0] <= 0:
-        raise ValueError(f"{owner}: sigma must be positive, got {width}.")
+        _refuse(ValueError, owner, label, "a number or a Parameter", width)
+    # Compared so that nan fails too.
+    if pair and not min(values) >= 0:
+        _refuse(ValueError, owner, label, "a non-negative number", width)
+    if not pair and not values[0] > 0:
+        _refuse(ValueError, owner, label, "a positive number", width)
     return values
 
 
@@ -905,22 +910,25 @@ class Fuzzify(Layer):
     ValueError
         If ``centers`` is empty ("requires at least one center"), or a stream
         of centers is not a vector of one sample ("a stream of centers is a
-        vector of shape (n,), one sample"). If an item of a list is not a
-        number or a scalar stream ("in a list every center is a number or a
-        scalar stream"). If the functions are not one, or one per center
-        ("functions for ... centers"), or a name is unknown ("Unsupported
-        fuzzify function"). If ``bounds`` is not ``True``, ``False`` or an
-        ordered pair ("bounds is True, False or (left, right)"). At the call:
-        if ``x`` is not scalar ("Fuzzify reads a scalar signal"), or centers
-        have another sequence than ``x`` ("centers with a sequence have the
-        signal's").
+        vector of shape (n,), one sample"). If a stream of a list is not
+        scalar ("in a list every center is a number or a scalar stream"). If
+        the functions are not one, or one per center ("functions for ...
+        centers"), or a name is unknown ("Unsupported fuzzify function"). If
+        ``bounds`` is not ``True``, ``False`` or an ordered pair ("bounds is
+        True, False or (left, right)"). At the call: if ``x`` is not scalar
+        ("Fuzzify reads a scalar signal"), or centers have another sequence
+        than ``x`` ("centers with a sequence have the signal's").
     TypeError
         If a function is not a layer class, instance or name ("a function is
         an nnodely or Keras layer class or instance"). If a Keras ``call``
         needs more than one argument ("a custom function reads one
         argument"), or a layer class cannot be made without arguments
         ("cannot be made without arguments; pass an instance"). If the call
-        is given more than one stream ("Fuzzify reads one stream").
+        is given more than one stream ("Fuzzify reads one stream"). If
+        ``centers`` is not a stream or a list ("centers is a stream, or a
+        list of numbers and scalar streams"), if an item of a list is not a
+        number or a stream ("center 1 is a number or a scalar stream"), or if
+        ``normalize`` is not ``True`` or ``False``.
 
     See Also
     --------
@@ -1156,7 +1164,7 @@ class Fuzzify(Layer):
     ):
         name = _next_name("Fuzzify") if name is None else name
         self._bounds = _bounds(bounds, name)
-        self._normalize = bool(normalize)
+        self._normalize = _checked_bool(name, "normalize", normalize)
         self._centers, self._center_streams = _centers(centers, name)
         count = (
             self._center_streams[0].shape.dim[0]
@@ -1193,7 +1201,7 @@ class Fuzzify(Layer):
             centers=centers,
             function=function,
             bounds=bounds,
-            normalize=normalize,
+            normalize=self._normalize,
         )
 
     def _make_layers(self) -> list[Layer | None]:
@@ -1496,15 +1504,14 @@ def _bounds(bounds, owner: str) -> bool | tuple[float, float]:
         return bounds
     if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
         left, right = bounds
-        numbers = all(
-            isinstance(value, (int, float)) and not isinstance(value, bool)
-            for value in (left, right)
-        )
-        if numbers and left <= right:
+        if _is_number(left) and _is_number(right) and left <= right:
             return float(left), float(right)
-    raise ValueError(
-        f"{owner}: bounds is True, False or (left, right), two numbers with "
-        f"left <= right; got {bounds!r}."
+    _refuse(
+        ValueError,
+        owner,
+        "bounds",
+        "True, False or (left, right), two numbers with left <= right",
+        bounds,
     )
 
 
@@ -1520,6 +1527,14 @@ def _centers(centers, owner: str) -> tuple[list[float | None] | None, list[Strea
                 f"sample; got dim {centers.shape.dim}, tw {centers.shape.tw}."
             )
         return None, [centers]
+    if isinstance(centers, str) or not isinstance(centers, Iterable):
+        _refuse(
+            TypeError,
+            owner,
+            "centers",
+            "a stream, or a list of numbers and scalar streams",
+            centers,
+        )
     items = list(centers)
     if not items:
         raise ValueError("Fuzzify requires at least one center.")
@@ -1527,7 +1542,8 @@ def _centers(centers, owner: str) -> tuple[list[float | None] | None, list[Strea
     streams: list[Stream] = []
     for index, item in enumerate(items):
         if not isinstance(item, Stream):
-            listed.append(float(item))
+            what = "a number or a scalar stream"
+            listed.append(_checked_float(owner, f"center {index}", item, what=what))
             continue
         if tuple(item.shape.dim) != (1,) or not _one_step(item):
             raise ValueError(

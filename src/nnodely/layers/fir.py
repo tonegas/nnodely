@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import keras
+import numpy as np
 
 from nnodely.core.shape import BATCH_AXIS, Shape, transpose
-from nnodely.core.layer import Layer
-from nnodely.layers.parameter import Parameter, _check_weight_size
+from nnodely.core.checks import _checked_bool, _checked_int, _refuse
+from nnodely.core.layer import Layer, _WEIGHT_KINDS
+from nnodely.layers.parameter import Constant, Parameter, _check_weight_size
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
@@ -103,15 +105,19 @@ class Fir(Layer):
     features : int, default 1
         The output channels of every feature. ``1`` keeps the features of
         ``x``.
-    kernel : str, keras.initializers.Initializer or Parameter, default "glorot_uniform"
-        The coefficients. An initializer, by name or object, draws them; a
-        :class:`Parameter` of shape ``(*D, T, features)`` holds them. Row 0
-        multiplies the oldest sample of the window. A scalar ``x``, ``D=(1,)``,
-        or a shared kernel leaves out ``*D``.
-    bias : bool, str, keras.initializers.Initializer or Parameter, default True
-        The offset added to every channel. ``True`` starts it from zeros,
-        ``False`` leaves it out. An initializer, or a Parameter of shape
-        ``(*D, features)``, sets it.
+    kernel : Parameter, Constant, str, keras.initializers.Initializer, float, list or numpy.ndarray, default "glorot_uniform"
+        The coefficients, of shape ``(*D, T, features)``. Row 0 multiplies
+        the oldest sample of the window. A scalar ``x``, ``D=(1,)``, or a
+        shared kernel leaves out ``*D``. They are:
+
+        - drawn by an initializer, by name or object;
+        - trained from the values given, a number, a list or an array, in
+          the Parameter ``<name>_kernel``;
+        - held by a :class:`Parameter`, or fixed by a :class:`Constant`.
+    bias : Parameter, Constant, str, keras.initializers.Initializer, float, list, numpy.ndarray or bool, default True
+        The offset added to every channel, of shape ``(*D, features)``.
+        ``True`` starts it from zeros, ``False`` leaves it out. Any other
+        setting sets it as for ``kernel``.
     shared_kernel : bool, default False
         ``True`` filters every feature with the same kernel and bias.
     name : str, optional
@@ -137,10 +143,18 @@ class Fir(Layer):
     ------
     ValueError
         If ``x`` has no window ("Fir acts on the window of its stream, and
-        'x' has none"), or if a kernel or bias Parameter does not have the
-        shape of the weight ("kernel must have the shape ...").
+        'x' has none"), or if a kernel or bias given as a Parameter, a
+        Constant or values does not have the shape of the weight ("kernel
+        must have the shape ..."). Where the layer is configured, if
+        ``kernel`` is ``False`` ("Only bias can be left out with False"), if
+        an initializer name is unknown ("Keras knows no initializer"), or if
+        ``features`` is below 1.
     TypeError
-        If the layer is called before it is configured, ``Fir(x)``.
+        If the layer is called before it is configured, ``Fir(x)``. Where the
+        layer is configured, if ``kernel`` or ``bias`` is of no kind the
+        layer takes, a stream for one ("kernel is a Parameter, a Constant,
+        its starting values, ..."), or if a setting has another type
+        ("features is a positive integer").
 
     See Also
     --------
@@ -203,6 +217,17 @@ class Fir(Layer):
 
     >>> y = Fir(kernel="zeros", bias="ones")(x)
 
+    Values start the weight, which then trains; a Constant fixes it, and is
+    no Parameter of the model:
+
+    >>> from nnodely import Constant
+    >>> start = Fir(kernel=[[0.25], [0.25], [0.5]], bias=0.0, name="start")(x)
+    >>> c = Constant("c", value=[[0.25], [0.25], [0.5]])
+    >>> fixed = Fir(kernel=c, bias=False)(x)
+    >>> model = Modely("starts", inputs=[x], outputs=[Output("a", start), Output("b", fixed)])
+    >>> [p.name for p in model.parameters]
+    ['start_kernel', 'start_bias']
+
     ``shared_kernel=True`` filters the 3 features of ``v`` with one kernel of
     4 coefficients, instead of one kernel each:
 
@@ -262,7 +287,19 @@ class Fir(Layer):
         ...
     TypeError: Fir has settings, so it is configured first and then called on its streams: Fir(...)(x), not Fir(x).
 
+    A kernel is a value the layer holds, not a stream. Weigh the window
+    with the streams themselves, or give a Parameter:
+
+    >>> Fir(kernel=Input("gains", tw=3))
+    Traceback (most recent call last):
+        ...
+    TypeError: Fir: kernel is a Parameter, a Constant, its starting values, an initializer name or a keras.initializers.Initializer, got the Input 'gains'. ...
+
     .. versionadded:: 2.0
+
+    .. versionchanged:: 2.1
+       ``kernel`` and ``bias`` also take a Constant or the values they start
+       from, and every setting is checked where the layer is configured.
     """
 
     _weight_labels = ("kernel", "bias")
@@ -274,13 +311,29 @@ class Fir(Layer):
     def __init__(
         self,
         features: int = 1,
-        kernel: Parameter | str | keras.initializers.Initializer = "glorot_uniform",
-        bias: Parameter | str | keras.initializers.Initializer | bool = True,
+        kernel: Parameter
+        | Constant
+        | str
+        | keras.initializers.Initializer
+        | float
+        | list
+        | np.ndarray = "glorot_uniform",
+        bias: Parameter
+        | Constant
+        | str
+        | keras.initializers.Initializer
+        | float
+        | list
+        | np.ndarray
+        | bool = True,
         shared_kernel: bool = False,
         name: str | None = None,
     ):
-        self._features = int(features)
-        self._shared_kernel = bool(shared_kernel)
+        if kernel is False:
+            hint = "Only bias can be left out with False."
+            _refuse(ValueError, "Fir", "kernel", _WEIGHT_KINDS, kernel, hint)
+        self._features = _checked_int("Fir", "features", features, minimum=1)
+        self._shared_kernel = _checked_bool("Fir", "shared_kernel", shared_kernel)
         super().__init__(
             name,
             weights={"kernel": kernel, "bias": bias},

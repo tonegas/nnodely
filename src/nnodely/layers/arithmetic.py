@@ -2,6 +2,7 @@ import math
 
 import keras
 
+from nnodely.core.checks import _checked_float, _checked_int
 from nnodely.core.layer import Layer
 from nnodely.core.shape import Shape, align
 
@@ -1187,10 +1188,11 @@ class Clamp(Layer):
     Raises
     ------
     ValueError
-        If ``min`` is greater than ``max`` ("min 1 must not be greater than
-        max 0").
+        If ``min`` is greater than ``max`` ("min 1 must not be greater than max
+        0"), or either is nan ("max is a number, got nan").
     TypeError
         If the layer is called before it is configured, ``Clamp(x)``.
+        If ``min`` or ``max`` is not a number ("min is a number").
 
     See Also
     --------
@@ -1279,6 +1281,8 @@ class Clamp(Layer):
         max: float | None = None,
         name: str | None = None,
     ):
+        min = None if min is None else _checked_float("Clamp", "min", min)
+        max = None if max is None else _checked_float("Clamp", "max", max)
         if min is not None and max is not None and min > max:
             raise ValueError(
                 f"{name or 'Clamp'}: min {min} must not be greater than max {max}."
@@ -1583,7 +1587,9 @@ class Reduction(Layer):
     _operation = ""
 
     def __init__(self, axis: int | None = None, name: str | None = None):
-        self._axis = axis if axis is None else int(axis)
+        self._axis = (
+            axis if axis is None else _checked_int(type(self).__name__, "axis", axis)
+        )
         super().__init__(name=name, axis=self._axis)
 
     def build_layer(self):
@@ -1640,6 +1646,7 @@ class Sum(Reduction):
         got 2").
     TypeError
         If the layer is called before it is configured, ``Sum(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1773,6 +1780,7 @@ class Mean(Reduction):
         got 2").
     TypeError
         If the layer is called before it is configured, ``Mean(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1878,6 +1886,7 @@ class Max(Reduction):
         got 2").
     TypeError
         If the layer is called before it is configured, ``Max(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1996,6 +2005,7 @@ class Min(Reduction):
         got 2").
     TypeError
         If the layer is called before it is configured, ``Min(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -2114,6 +2124,7 @@ class Norm(Reduction):
         got 2").
     TypeError
         If the layer is called before it is configured, ``Norm(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -2275,6 +2286,7 @@ class Cross(BinaryOp):
         do not combine.
     TypeError
         If the layer is called before it is configured, ``Cross([a, b])``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -2354,7 +2366,7 @@ class Cross(BinaryOp):
     """
 
     def __init__(self, axis: int = -1, name: str | None = None):
-        self._axis = int(axis)
+        self._axis = _checked_int("Cross", "axis", axis)
         super().__init__(name=name, axis=self._axis)
 
     def build_layer(self):

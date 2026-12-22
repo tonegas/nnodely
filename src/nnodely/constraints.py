@@ -29,6 +29,7 @@ from typing import Literal
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_int
 from nnodely.core.shape import Shape
 
 # The tolerance of ``contains`` on sums, norms and eigenvalues of values held
@@ -389,11 +390,9 @@ class _AlongAxis(Constraint):
 
     def __init__(self, axis: int | None, method: ConstraintMethod | str):
         super().__init__(method)
-        if axis is not None and (isinstance(axis, bool) or not isinstance(axis, int)):
-            raise TypeError(
-                f"{type(self).__name__}: axis is a dim axis, an int counted "
-                f"from 0, or None for all of them; got {axis!r}."
-            )
+        if axis is not None:
+            what = "a dim axis, an integer counted from 0, or None for all of them"
+            axis = _checked_int(type(self).__name__, "axis", axis, what=what)
         self.axis = axis
 
     def check(self, owner, shape):
@@ -833,7 +832,7 @@ class Increasing(_AlongAxis):
         If ``axis`` is not a dim axis of the Parameter ("out of bounds"), or
         if that axis holds one value ("has nothing to relate").
     TypeError
-        If ``axis`` is not an int ("the values are ordered along").
+        If ``axis`` is not an integer ("the values are ordered along").
 
     See Also
     --------
@@ -924,7 +923,7 @@ class Increasing(_AlongAxis):
         if axis is None:
             raise TypeError(
                 f"{type(self).__name__}: axis is the dim axis the values are "
-                "ordered along, an int; got None."
+                "ordered along, an integer; got None."
             )
         super().__init__(axis, method)
 
@@ -984,7 +983,7 @@ class Decreasing(Increasing):
         If ``axis`` is not a dim axis of the Parameter ("out of bounds"), or
         if that axis holds one value ("has nothing to relate").
     TypeError
-        If ``axis`` is not an int ("the values are ordered along").
+        If ``axis`` is not an integer ("the values are ordered along").
 
     See Also
     --------
@@ -1093,7 +1092,7 @@ class Simplex(_AlongAxis):
         If ``total`` is not above 0, if ``axis`` is not a dim axis of the
         Parameter, or if the values it sums are one.
     TypeError
-        If ``axis`` is neither an int nor None ("axis is a dim axis").
+        If ``axis`` is neither an integer nor None ("axis is a dim axis").
 
     See Also
     --------
@@ -1261,7 +1260,7 @@ class UnitNorm(_AlongAxis):
         If ``axis`` is not a dim axis of the Parameter, or if the vectors
         are of one value.
     TypeError
-        If ``axis`` is neither an int nor None ("axis is a dim axis").
+        If ``axis`` is neither an integer nor None ("axis is a dim axis").
 
     See Also
     --------
@@ -1390,7 +1389,7 @@ class MaxNorm(_AlongAxis):
         If ``max_value`` is not above 0, or if ``axis`` is not a dim axis of
         the Parameter.
     TypeError
-        If ``axis`` is neither an int nor None ("axis is a dim axis").
+        If ``axis`` is neither an integer nor None ("axis is a dim axis").
 
     See Also
     --------

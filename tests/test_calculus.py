@@ -715,7 +715,7 @@ def test_derivative_wrt_time_rejects_invalid_arguments():
 
     with pytest.raises(ValueError, match="poly_order"):
         DerivativeStep(dt=dt, poly_order=0)
-    with pytest.raises(ValueError, match="poly_order"):
+    with pytest.raises(TypeError, match="poly_order"):
         DerivativeStep(dt=dt, poly_order=1.5)  # type: ignore[arg-type]
     # A second derivative is two first ones, and poly_order sets the samples.
     with pytest.raises(TypeError, match="unexpected keyword argument 'order'"):
@@ -741,11 +741,11 @@ def test_each_derivative_takes_only_its_own_kind_of_variable():
         Gradient(order=1, wrt=0.1)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="wrt"):
         Gradient(order=1)  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="must be positive"):
+    with pytest.raises(ValueError, match="dt is a positive number"):
         DerivativeStep(dt=0.0)
-    with pytest.raises(TypeError, match="dt must be a number"):
+    with pytest.raises(TypeError, match="dt is a positive number"):
         DerivativeStep(dt=x)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="supports order"):
+    with pytest.raises(ValueError, match=r"order is an integer in \[1, 2\]"):
         Gradient(order=3, wrt=x)
 
 
@@ -1445,7 +1445,7 @@ def test_integrate_init_validation():
     v = Input("init_invalid_v", dim=1, tw=3)
     wide = Input("init_invalid_wide", dim=2, tw=1)
 
-    with pytest.raises(TypeError, match="init must be"):
+    with pytest.raises(TypeError, match="init is"):
         IntegrateStep(method="euler", dt=dt)("zero", v)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="single sample"):
         IntegrateStep(method="euler", dt=dt)(TimeRange(1, 3)(v), v)
@@ -1862,8 +1862,8 @@ def test_substeps_keep_a_fast_decay_stable(method):
 
 
 def test_substeps_are_refused_where_a_step_is_not_integrated_in_parts():
-    for substeps in (0, 1.5, True):
-        with pytest.raises(ValueError, match="substeps is the number of equal parts"):
+    for substeps, error in ((0, ValueError), (1.5, TypeError), (True, TypeError)):
+        with pytest.raises(error, match="substeps is the number of equal parts"):
             Integrate(dt=0.1, substeps=substeps)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="in one step per sample"):
         IntegrateStep(dt=0.1, substeps=2)(Input("sub_window", tw=4))

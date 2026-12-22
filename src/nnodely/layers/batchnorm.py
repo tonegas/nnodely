@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import keras
 
+from nnodely.core.checks import _checked_bool, _checked_float, _checked_int, _refuse
 from nnodely.core.layer import Layer
+from nnodely.core.shape import resolve_tensor_axis
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
@@ -126,8 +128,8 @@ class BatchNorm(Layer):
         How slowly the moving statistics follow the batches, between 0 and
         1. ``0`` replaces them with the statistics of the last batch.
     epsilon : float, default 1e-3
-        A small number added to the variance, so that the division never
-        is by zero.
+        A small number, not negative, added to the variance, so that the
+        division never is by zero.
     center : bool, default True
         ``True`` adds a trained offset, the Parameter ``<name>_beta``,
         starting from zeros. ``False`` leaves it out.
@@ -155,10 +157,15 @@ class BatchNorm(Layer):
     Raises
     ------
     ValueError
-        If the layer is called on several streams ("reads one stream, got
-        2").
+        If ``momentum`` is not from 0 to 1, or ``epsilon`` is negative
+        ("epsilon is a non-negative number"), where the layer is configured. At
+        the call, if ``axis`` is not an axis of ``x`` ("axis is an axis of
+        'x'"), or if the layer is called on several streams ("reads one stream,
+        got 2").
     TypeError
         If the layer is called before it is configured, ``BatchNorm(x)``.
+        If a setting has another type ("axis is an integer", "center is True or
+        False").
 
     See Also
     --------
@@ -318,16 +325,20 @@ class BatchNorm(Layer):
         scale: bool = True,
         name: str | None = None,
     ):
-        self._axis = None if axis is None else int(axis)
-        self._momentum = float(momentum)
-        self._epsilon = float(epsilon)
-        self._center = bool(center)
-        self._scale = bool(scale)
+        self._axis = None if axis is None else _checked_int("BatchNorm", "axis", axis)
+        kept = "a number from 0 to 1, the share of the moving statistics kept"
+        self._momentum = _checked_float("BatchNorm", "momentum", momentum, what=kept)
+        if not 0 <= self._momentum <= 1:
+            _refuse(ValueError, "BatchNorm", "momentum", kept, momentum)
+        added = "a non-negative number, added to the variance it divides by"
+        self._epsilon = _checked_float("BatchNorm", "epsilon", epsilon, 0, added)
+        self._center = _checked_bool("BatchNorm", "center", center)
+        self._scale = _checked_bool("BatchNorm", "scale", scale)
         super().__init__(
             name,
             weights={
-                "gamma": "ones" if scale else False,
-                "beta": "zeros" if center else False,
+                "gamma": "ones" if self._scale else False,
+                "beta": "zeros" if self._center else False,
             },
             axis=self._axis,
             momentum=self._momentum,
@@ -338,8 +349,9 @@ class BatchNorm(Layer):
 
     def _normalized_axis(self, x) -> int:
         """The tensor axis of ``x`` normalized, counted with the batch as 0."""
-        axis = x.shape.dim_axes[0] if self._axis is None else self._axis
-        return axis % (x.shape.rank + 1)
+        if self._axis is None:
+            return x.shape.dim_axes[0]
+        return resolve_tensor_axis(self._axis, x, self.name)
 
     def _weight_shapes(self, x):
         size = (x.shape.tuple[self._normalized_axis(x) - 1],)

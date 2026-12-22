@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_float, _checked_name, _refuse
 from nnodely.core.dag import _free_name, _next_name
 from nnodely.core.layer import Identity, Layer
 from nnodely.core.modely import Modely
@@ -299,14 +300,15 @@ class EquationLearner:
         (function, arity)") or is 0 ("must accept at least one argument"). If
         ``linear_in`` has another number of features ("linear_in.features
         must equal the total number of function arguments"). If ``threshold``
-        is negative ("must be zero or positive"). If an input has more than
+        is negative ("a non-negative number"). If an input has more than
         one dim axis ("supports one-dimensional dim shapes").
     TypeError
         If a pair is not ``(function, arity)`` ("Function pairs must have the
         form (callable, arity)"), or a function is not callable ("must be
         callable"). If a function returns something other than a stream
         ("must return a Stream"), or an input is not a stream ("inputs must be
-        Stream objects").
+        Stream objects"). If ``linear_in`` or ``linear_out`` is not a Linear
+        ("linear_in is a Linear or None"), or ``threshold`` is not a number.
 
     See Also
     --------
@@ -452,8 +454,15 @@ class EquationLearner:
     ):
         if not isinstance(functions, list) or not functions:
             raise ValueError("EquationLearner requires at least one function.")
+        for label, linear in (("linear_in", linear_in), ("linear_out", linear_out)):
+            if linear is not None and not isinstance(linear, Linear):
+                _refuse(TypeError, "EquationLearner", label, "a Linear or None", linear)
 
-        self.name = name or _next_name("EquationLearner")
+        self.name = (
+            _next_name("EquationLearner")
+            if name is None
+            else _checked_name("EquationLearner", name)
+        )
         self._functions = list(functions)
         self._function_specs = [_resolve_function(function) for function in functions]
         self._n_arguments = sum(spec.arity for spec in self._function_specs)
@@ -495,7 +504,7 @@ class EquationLearner:
         Raises
         ------
         ValueError
-            If it is set to a negative number ("must be zero or positive").
+            If it is set to a negative number ("a non-negative number").
 
         See Also
         --------
@@ -831,11 +840,10 @@ class EquationLearner:
 
 
 def _checked_threshold(threshold: float | None) -> float | None:
-    if threshold is not None and threshold < 0:
-        raise ValueError(
-            f"EquationLearner threshold must be zero or positive, got {threshold}."
-        )
-    return None if threshold is None else float(threshold)
+    if threshold is None:
+        return None
+    what = "a non-negative number, or None to drop no coefficient"
+    return _checked_float("EquationLearner", "threshold", threshold, 0, what)
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
