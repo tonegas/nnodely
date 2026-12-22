@@ -1320,6 +1320,7 @@ def test_fir_takes_its_kernel_and_bias_from_parameters(
 
     # Assigning the Parameters sets the filter.
     kernel = np.arange(np.prod(kernel_dim), dtype=np.float32).reshape(kernel_dim)
+    assert w.value is not None and b.value is not None
     w.assign(kernel.reshape(w.value.shape) / 10.0)
     b.assign(np.full(b.value.shape, 0.5, dtype=np.float32))
     values = np.random.default_rng(8).normal(size=(2, 3, 3)).astype(np.float32)
