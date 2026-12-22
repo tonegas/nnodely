@@ -1,3 +1,4 @@
+import sys
 import warnings
 
 import keras
@@ -231,6 +232,11 @@ def test_closed_form_is_auto_true_or_false(closed_form):
         C.Rotation(closed_form=closed_form)
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(
+    keras.backend.backend() == "torch" and sys.platform == "win32",
+    reason="torch.compile needs a C++ compiler (cl.exe) on PATH on Windows",
+)
 @pytest.mark.parametrize("method", [PROJECT, TRANSFORM])
 def test_a_rotation_by_the_backend_trains_compiled_where_the_backend_can(method):
     rotation = Parameter(
