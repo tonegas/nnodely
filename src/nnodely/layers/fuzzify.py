@@ -628,7 +628,8 @@ class MembershipName(StrEnum):
 
     A member is also the string of its value: ``MembershipName.GAUSSIAN`` and
     ``"gaussian"`` are the same ``function``, in any case. The class itself,
-    :class:`Gaussian`, is the same too.
+    :class:`Gaussian`, is the same too. Messages, reprs, printed tables and
+    saved models write the string.
 
     Attributes
     ----------

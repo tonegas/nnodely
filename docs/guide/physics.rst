@@ -414,10 +414,10 @@ Common errors
    * - ``... needs the stages of a rollout``
      - A method of several stages in a model of one step.
      - Roll it out, ``model.loop()`` or a ``Loop``, or integrate by
-       ``IntegrationMethod.EULER``.
+       ``method='euler'``.
    * - ``... exists only once every stage is computed``
      - A stream reads the result of an ``Integrate`` of several stages.
-     - Read the state instead, or integrate by ``IntegrationMethod.EULER``,
+     - Read the state instead, or integrate by ``method='euler'``,
        whose result exists after one evaluation.
    * - A derivative that is very noisy
      - A high ``poly_order`` on a measured signal.

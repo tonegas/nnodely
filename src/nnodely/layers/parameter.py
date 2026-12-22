@@ -5,6 +5,14 @@ from typing import cast
 import numpy as np
 import keras
 
+from nnodely.constraints import (
+    _CONSTRAINTS,
+    Constraint,
+    ConstraintMethod,
+    Interval,
+    _loaded,
+    _saved,
+)
 from nnodely.core.layer import Layer
 from nnodely.core.dag import Table
 from nnodely.core.shape import Shape
@@ -19,65 +27,104 @@ class ParameterImpl(keras.layers.Layer):
     """A value of fixed shape, the same for every sample of the batch.
 
     It is called with a tensor of the graph, of which it reads only the batch
-    size: the value, held as ``value_shape``, comes out ``(batch,
-    *value_shape)`` like every stream. Called with ``whole=True``, for layers
-    that read it whole as one of their weights, it comes out with a batch
-    axis of one, ``(1, *value_shape)``, rather than a copy for every sample.
+    size: the value, laid out as ``shape``, the Shape of its stream, comes
+    out ``(batch, *shape)`` like every stream. Called with ``whole=True``, for
+    layers that read it whole as one of their weights, it comes out with a
+    batch axis of one, ``(1, *shape)``, rather than a copy for every sample.
     Without a value, the initializer fills it with draws of ``draw``, or
     draws it whole when ``draw`` is None.
+
+    With a ``constraint``, the value stays inside its set: projected after
+    every step of the optimizer, or the variable a free ``z`` and the value
+    ``f(z)``, as its ``method`` says. The constraint acts on the dim axes of
+    the value, which ``shape`` tells.
     """
 
     trainable_value = True
 
     def __init__(
         self,
-        value_shape,
+        shape,
         value=None,
         initializer="random_normal",
         draw=None,
+        constraint=None,
         name=None,
         **kwargs,
     ):
         super().__init__(name=name, **kwargs)
 
-        self.value_shape = tuple(int(axis) for axis in value_shape)
+        # A config when import_keras reads it back.
+        self.shape = Shape(**shape) if isinstance(shape, dict) else shape
         self.value = (
             None
             if value is None
-            else np.asarray(value, dtype=np.float32).reshape(self.value_shape)
+            else np.asarray(value, dtype=np.float32).reshape(self.shape.tuple)
         )
         self.initializer = initializer
         self.draw = None if draw is None else tuple(int(axis) for axis in draw)
+        # A config when import_keras reads it back.
+        self.constraint = (
+            _loaded(constraint) if isinstance(constraint, dict) else constraint
+        )
 
     def get_config(self):
         config = super().get_config()
         config.update(
             {
-                "value_shape": self.value_shape,
+                "shape": self.shape.get_config(),
                 "value": None if self.value is None else self.value.tolist(),
                 "initializer": self.initializer,
                 "draw": self.draw,
+                "constraint": _saved(self.constraint),
             }
         )
         return config
 
+    def _project(self, w):
+        """The value back inside the set: what the optimizer calls after
+        every step, with the value alone."""
+        constraint = cast(Constraint, self.constraint)
+        return constraint.project(keras.ops.convert_to_tensor(w), self.shape.dim_axes)
+
     def _initializer(self):
         """What the variable starts from: the value given, or else draws of
-        the initializer, whole or of ``draw`` each."""
+        the initializer, whole or of ``draw`` each. Transformed, the variable
+        holds the z of the value given, and a drawn z is the z of f(z)."""
         if self.value is not None:
-            return keras.initializers.Constant(value=self.value.tolist())
+            start = self.value
+            constraint = self.constraint
+            if (
+                constraint is not None
+                and constraint.method is ConstraintMethod.TRANSFORM
+            ):
+                start = constraint.inverse(start, self.shape.dim_axes)
+            return keras.initializers.Constant(value=np.asarray(start).tolist())
         if self.draw is not None:
             return _per_slice_initializer(self.initializer, self.draw)
         return keras.initializers.get(self.initializer)
 
+    def _start_inside(self):
+        # The initializer draws without knowing the set: projected once,
+        # a drawn value starts inside it. A value given is inside already.
+        # The variable has a constraint only when projected.
+        if self.value is None and self.variable.constraint is not None:
+            self.variable.assign(self._project(self.variable))
+
     def build(self, input_shape=None):
+        constraint = self.constraint
+        projected = (
+            constraint is not None and constraint.method is ConstraintMethod.PROJECT
+        )
         self.variable = self.add_weight(
             name="value",
-            shape=self.value_shape,
+            shape=self.shape.tuple,
             initializer=self._initializer(),
             trainable=self.trainable_value,
             dtype="float32",
+            constraint=self._project if projected else None,
         )
+        self._start_inside()
         super().build(input_shape)
 
     def reinitialize(self):
@@ -85,13 +132,23 @@ class ParameterImpl(keras.layers.Layer):
         one."""
         initializer = cast(keras.initializers.Initializer, self._initializer())
         self.variable.assign(initializer(tuple(self.variable.shape), dtype="float32"))
+        self._start_inside()
+
+    def current(self):
+        """The value: the variable, or f of it when transformed."""
+        constraint = self.constraint
+        if constraint is not None and constraint.method is ConstraintMethod.TRANSFORM:
+            return constraint.forward(
+                keras.ops.convert_to_tensor(self.variable), self.shape.dim_axes
+            )
+        return self.variable
 
     def call(self, anchor, whole=False):
-        value = keras.ops.expand_dims(self.variable, 0)
+        value = keras.ops.expand_dims(self.current(), 0)
         if anchor is None or whole:
             return value
         batch = keras.ops.shape(anchor)[0]
-        return keras.ops.broadcast_to(value, (batch, *self.value_shape))
+        return keras.ops.broadcast_to(value, (batch, *self.shape.tuple))
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
@@ -210,6 +267,8 @@ class _Value(Layer):
     _draw: tuple[int, ...] | None = None
     # Not read from data: without a window it applies to any stream's.
     _is_value = True
+    # Read by build_layer and assign, which a Constant shares: it never has one.
+    _constraint: Constraint | None = None
 
     def __init__(self, name, value, initializer, dim, tw, seq):
         owner = type(self).__name__ + ("" if name is None else f" {name!r}")
@@ -229,9 +288,6 @@ class _Value(Layer):
             value=None if value is None else value.tolist(),
             initializer=initializer,
         )
-        # The value as it is held: its sequence axes, its window if it has
-        # one, then its dim: the shape of one sample of its stream.
-        self._value_shape = self.shape.tuple
 
     def __repr__(self) -> str:
         # Declared by the user, it prints as its class.
@@ -239,13 +295,37 @@ class _Value(Layer):
 
     def build_layer(self):
         return self._impl(
-            value_shape=self._value_shape,
+            shape=self.shape,
             value=self._value,
             initializer=self._initializer,
             draw=self._draw,
+            constraint=self._constraint,
             trainable=self._trainable,
             name=self.name,
         )
+
+    def _owner(self) -> str:
+        return f"{type(self).__name__} {self.name!r}"
+
+    def _check_inside(self, array: np.ndarray, what: str) -> None:
+        """Raise unless ``array`` is inside the set of the constraint: with a
+        transform, also unless some z gives it as f(z)."""
+        constraint = self._constraint
+        if constraint is None:
+            return
+        dim_axes = self.shape.dim_axes
+        if not constraint.contains(array, dim_axes):
+            raise ValueError(
+                f"{self._owner()}: the {what} is outside the set of its "
+                f"constraint, {constraint!r}. Give a value inside it."
+            )
+        transformed = constraint.method is ConstraintMethod.TRANSFORM
+        if transformed and not np.all(np.isfinite(constraint.inverse(array, dim_axes))):
+            raise ValueError(
+                f"{self._owner()}: no z gives the {what} as f(z) of its "
+                f"constraint, {constraint!r}: method 'transform' does not "
+                "reach it. Give another value, or use method='project'."
+            )
 
     def get_config(self):
         # Read from no stream, a value keeps its shape in its config rather
@@ -269,8 +349,10 @@ class _Value(Layer):
 
         It is laid out as ``value``, ``(*S, T, *D)``, without ``T`` when there
         is no window. Training changes the one of a Parameter not frozen,
-        never the one of a Constant. ``value`` reads it as a NumPy array;
-        ``param.assign`` sets it to a value of its shape.
+        never the one of a Constant. It holds the value itself, unless the
+        Parameter has a constraint of method ``ConstraintMethod.TRANSFORM``:
+        then it holds the free ``z`` whose ``f(z)`` is the value. ``value``
+        reads the value as a NumPy array, and ``assign`` sets it.
 
         Examples
         --------
@@ -282,7 +364,7 @@ class _Value(Layer):
         True
         >>> v = Input("v", dim=2, tw=1)
         >>> model = Modely("param_demo", inputs=[v], outputs=[Output("y", k * v)]).build()
-        >>> _ = k.param.assign(np.array([3.0, 4.0]))
+        >>> _ = k.assign([3.0, 4.0])
         >>> keras.ops.convert_to_numpy(k.param)
         array([3., 4.], dtype=float32)
         >>> k.value
@@ -294,10 +376,76 @@ class _Value(Layer):
     def value(self):
         """The value as a NumPy array, laid out as :attr:`param`: the one
         declared before :meth:`Modely.build` (``None`` without one), the one
-        :attr:`param` holds after."""
+        the model holds after."""
         if self.param is None:
             return self._value
-        return keras.ops.convert_to_numpy(self.param)
+        layer = cast(ParameterImpl, self._layer)
+        return keras.ops.convert_to_numpy(layer.current())
+
+    def assign(self, value: float | list | np.ndarray):
+        """Set the value of a built model.
+
+        The new value is laid out as the one it replaces, ``(*S, T, *D)``,
+        or given as a flat list of as many numbers. With a constraint it
+        must be inside the set. With ``ConstraintMethod.TRANSFORM`` it must
+        also be the ``f(z)`` of some ``z``, which the variable takes: not on
+        the boundary of the set, nor a rotation by half a turn.
+
+        Parameters
+        ----------
+        value : float, list or numpy.ndarray
+            The new value.
+
+        Returns
+        -------
+        Parameter or Constant
+            The object itself, so the call can be chained.
+
+        Raises
+        ------
+        ValueError
+            If the model is not built yet ("build it first"), if the value is
+            not laid out as the one it replaces ("shape error"), or if it is
+            outside the set of the constraint.
+
+        Examples
+        --------
+        >>> from nnodely import Input, Modely, Output, Parameter
+        >>> from nnodely import constraints as C
+        >>> gain = Parameter("gain", value=0.5, constraint=C.Interval(0.0, 1.0))
+        >>> x = Input("x", tw=1)
+        >>> model = Modely("assign_demo", inputs=[x], outputs=[Output("y", gain * x)]).build()
+        >>> gain.assign(0.25).value
+        array([0.25], dtype=float32)
+        >>> gain.assign(2.0)
+        Traceback (most recent call last):
+            ...
+        ValueError: Parameter 'gain': the value assigned is outside the set of its constraint, Interval(low=0.0, high=1.0). Give a value inside it.
+
+        .. versionadded:: 2.1
+        """
+        param = self.param
+        if param is None:
+            raise ValueError(
+                f"{self._owner()}: assign sets the value of a built model: "
+                "build it first, or declare the value with value=."
+            )
+        array = np.asarray(value, dtype=np.float32)
+        laid_out = self.shape.tuple
+        held = math.prod(laid_out)
+        if array.shape != laid_out and not (array.ndim <= 1 and array.size == held):
+            raise ValueError(
+                f"{self._owner()}: shape error, a value of shape {array.shape} "
+                f"given where the value is laid out {laid_out}. Give "
+                f"a value of that shape, or the {held} values as a list."
+            )
+        array = array.reshape(laid_out)
+        self._check_inside(array, "value assigned")
+        constraint = self._constraint
+        if constraint is not None and constraint.method is ConstraintMethod.TRANSFORM:
+            array = constraint.inverse(array, self.shape.dim_axes)
+        param.assign(array)
+        return self
 
 
 class Parameter(_Value):
@@ -317,6 +465,8 @@ class Parameter(_Value):
     ``Parameter(name, dim=d, initializer=i, draw=p)``
         Draws its value in pieces of shape ``p``, as a layer draws its
         weights.
+    ``Parameter(name, ..., constraint=c)``
+        Stays inside the set of the constraint ``c`` through training.
 
     A Parameter is a stream. Use it in arithmetic with other streams, or
     pass it to a layer as one of its weights, as in ``Fir(kernel=p)``.
@@ -359,6 +509,13 @@ class Parameter(_Value):
         after the other, each drawn as a tensor of its own. Their sizes
         divide the size of the value. Without it, the value is drawn whole.
         It is ignored when ``value`` is given.
+    constraint : Constraint or tuple, optional
+        The set training keeps the value inside, one of
+        :mod:`nnodely.constraints`. It acts on the dim axes: every sample of
+        the window and every step of the sequence is a set of its own. A
+        tuple ``(low, high)`` is ``constraints.Interval(low, high)``. A
+        ``value`` must be inside the set. A drawn value is moved into it once,
+        when the model is built. Without it, the value is free.
 
     Attributes
     ----------
@@ -369,7 +526,17 @@ class Parameter(_Value):
         which training changes.
     param
         The Keras variable that holds the value, laid out as ``value``.
-        ``None`` before :meth:`Modely.build`.
+        ``None`` before :meth:`Modely.build`. With a constraint of method
+        ``ConstraintMethod.TRANSFORM`` it holds the free ``z`` whose ``f(z)``
+        is the value.
+    constraint
+        The constraint, ``None`` without one.
+    assign
+        ``assign(value)`` sets the value of a built model and returns the
+        Parameter. The value is laid out as ``value``, or given as a flat
+        list of as many numbers, and must be inside the set of the
+        constraint: ``ValueError`` otherwise. With
+        ``ConstraintMethod.TRANSFORM`` it sets the ``z`` of the value.
 
     Returns
     -------
@@ -385,7 +552,14 @@ class Parameter(_Value):
         "tw is the length of the window", "seq is the length of each
         sequence axis"), if ``seq`` is given without ``tw`` ("a sequence
         needs a window"), if ``value`` is empty ("value must not be empty"),
-        or if ``value`` does not fill the shape ("shape error").
+        if ``value`` does not fill the shape ("shape error"), if the
+        constraint has no meaning for ``dim``, if ``value`` is outside its
+        set ("is outside the set"), or, with ``ConstraintMethod.TRANSFORM``,
+        if no ``z`` gives it ("no z gives").
+    TypeError
+        If ``constraint`` is neither a constraint of
+        :mod:`nnodely.constraints` nor a ``(low, high)`` tuple ("A
+        constraint of your own is not supported").
 
     See Also
     --------
@@ -430,7 +604,8 @@ class Parameter(_Value):
     ==================================================  ===========================
 
     The variable the model trains is ``param``, and ``value`` reads it
-    as a NumPy array.
+    as a NumPy array. With a constraint of ``ConstraintMethod.TRANSFORM``
+    the variable holds ``z``, and ``value`` is ``f(z)``.
 
     Basic Examples
     --------------
@@ -526,6 +701,23 @@ class Parameter(_Value):
     This is how :class:`Fir`, :class:`Linear`, :class:`PReLU` and
     :class:`BatchNorm` draw the Parameters they make for their weights.
 
+    ``constraint`` keeps the value inside a set. Here a ratio stays between
+    0 and 1 while training pushes it toward 3:
+
+    >>> from nnodely import DataLoader
+    >>> from nnodely import constraints as C
+    >>> ratio = Parameter("ratio", value=0.5, tw=1, constraint=C.Interval(0.0, 1.0))
+    >>> ratio.constraint
+    Interval(low=0.0, high=1.0)
+    >>> u = Input("u", tw=1)
+    >>> r = Output("r", ratio * u)
+    >>> bounded = Modely("ratio_demo", inputs=[u], outputs=[r])
+    >>> _ = bounded.minimize("error", r, 3.0).build()
+    >>> data = DataLoader(bounded, source={"u": np.ones(8)})
+    >>> _ = bounded.train(data, epochs=20, batch_size=8, optimizer="sgd", lr=0.5, verbose=False)
+    >>> ratio.value
+    array([[1.]], dtype=float32)
+
     ``tw`` and ``seq`` are described in Scope, ``dim`` and ``value`` above.
 
     Applications
@@ -544,7 +736,9 @@ class Parameter(_Value):
 
     Properties & Relations
     ----------------------
-    ``param`` is the variable the model trains, and ``value`` reads it:
+    ``param`` is the variable the model trains, and ``value`` reads it
+    (without a constraint of ``ConstraintMethod.TRANSFORM``, whose ``value``
+    is ``f(param)``):
 
     >>> bool(np.all(keras.ops.convert_to_numpy(gain.param) == gain.value))
     True
@@ -580,7 +774,16 @@ class Parameter(_Value):
     >>> Parameter("unbuilt", value=1.0).param is None
     True
 
+    A value outside the set of the constraint is refused. Give one inside:
+
+    >>> Parameter("outside", value=2.0, constraint=(0.0, 1.0))
+    Traceback (most recent call last):
+        ...
+    ValueError: Parameter 'outside': the value given is outside the set of its constraint, Interval(low=0.0, high=1.0). Give a value inside it.
+
     .. versionadded:: 2.0
+    .. versionchanged:: 2.1
+       ``constraint``, and ``assign`` to set the value.
     """
 
     def __init__(
@@ -594,20 +797,49 @@ class Parameter(_Value):
         seq: int | tuple[int, ...] | None = None,
         trainable: bool = True,
         draw: tuple[int, ...] | None = None,
+        constraint: Constraint | tuple | None = None,
     ):
         self._trainable = bool(trainable)
         super().__init__(name, value, initializer, dim, tw, seq)
+        if isinstance(constraint, tuple) and len(constraint) == 2:
+            constraint = Interval(*constraint)
+        if constraint is not None:
+            if (
+                not isinstance(constraint, Constraint)
+                or type(constraint) not in _CONSTRAINTS.values()
+            ):
+                raise TypeError(
+                    f"{self._owner()}: constraint is a constraint of "
+                    "nnodely.constraints, such as constraints.Positive(), or a "
+                    f"(low, high) tuple; got {constraint!r}. A constraint of "
+                    "your own is not supported."
+                )
+            constraint.check(self._owner(), self.shape)
+            self._constraint = constraint
+            if self._value is not None:
+                self._check_inside(self._value, "value given")
         if draw is not None:
             draw = tuple(int(axis) for axis in draw)
-            held = math.prod(self._value_shape)
+            held = math.prod(self.shape.tuple)
             if not draw or min(draw) < 1 or held % math.prod(draw):
                 raise ValueError(
                     f"Parameter {self.name!r}: draw is the shape of the pieces "
                     f"the initializer fills the value with, so their sizes "
-                    f"divide the {held} values of the shape {self._value_shape}; "
+                    f"divide the {held} values of the shape {self.shape.tuple}; "
                     f"got {draw}."
                 )
             self._draw = draw
+
+    @property
+    def constraint(self) -> Constraint | None:
+        """The set training keeps the value inside, ``None`` without one.
+
+        See Also
+        --------
+        nnodely.constraints : The constraints, and how they keep a value
+            inside.
+        """
+        return self._constraint
 
     @property
     def trainable(self) -> bool:
@@ -687,7 +919,15 @@ class Parameter(_Value):
         )
         if self._draw is not None:
             config["draw"] = list(self._draw)
+        if self._constraint is not None:
+            config["constraint"] = _saved(self._constraint)
         return config
+
+    @classmethod
+    def from_config(cls, config, preds=None):
+        if "constraint" in config:
+            config = {**config, "constraint": _loaded(config["constraint"])}
+        return super().from_config(config, preds)
 
     def _reinitialize(self) -> None:
         if self._layer is not None:
@@ -703,7 +943,8 @@ class Parameters(Table):
     ``ValueError``.
 
     Printed, it is a table of their names, shapes, numbers of values and
-    whether training changes them. When the models it calls have Parameters
+    whether training changes them. A ``constraint`` column shows the
+    constraint of each, when one has a constraint. When the models it calls have Parameters
     of their own, a ``model`` column tells whose each is, and the rows of
     each model stand together, between rules. The last row totals the
     values, all and trainable.
@@ -732,7 +973,19 @@ class Parameters(Table):
         # The model column only when the models it calls have Parameters.
         by_model = any(group for _, group in self._groups[1:])
         model_column = ("model",) if by_model else ()
-        header = ("parameter", *model_column, "seq", "tw", "dim", "values", "trainable")
+        # The constraint column only when a Parameter has one.
+        constrained = any(p.constraint is not None for p in self)
+        constraint_column = ("constraint",) if constrained else ()
+        header = (
+            "parameter",
+            *model_column,
+            "seq",
+            "tw",
+            "dim",
+            "values",
+            "trainable",
+            *constraint_column,
+        )
         sections = []
         for model, group in self._groups:
             rows = [
@@ -744,6 +997,11 @@ class Parameters(Table):
                     str(tuple(p.shape.dim)),
                     str(math.prod(p.shape.tuple)),
                     "yes" if p.trainable else "no",
+                    *(
+                        (repr(p.constraint) if p.constraint else "",)
+                        if constrained
+                        else ()
+                    ),
                 )
                 for p in group
             ]
@@ -752,7 +1010,13 @@ class Parameters(Table):
         values = [math.prod(p.shape.tuple) for p in self]
         trainable = sum(v for v, p in zip(values, self) if p.trainable)
         blank = ("",) * (len(model_column) + 3)
-        total = ("total", *blank, str(sum(values)), str(trainable))
+        total = (
+            "total",
+            *blank,
+            str(sum(values)),
+            str(trainable),
+            *(("",) if constrained else ()),
+        )
         return _table(header, sections, total, indexed=True)
 
 
@@ -803,6 +1067,10 @@ class Constant(_Value):
     param
         The Keras variable that holds the value, laid out as ``value``.
         ``None`` before :meth:`Modely.build`. Training does not change it.
+    assign
+        ``assign(value)`` sets the value of a built model and returns the
+        Constant. The value is laid out as ``value``, or given as a flat
+        list of as many numbers: ``ValueError`` otherwise.
 
     Returns
     -------
@@ -909,6 +1177,8 @@ class Constant(_Value):
     ValueError: Constant requires a value.
 
     .. versionadded:: 2.0
+    .. versionchanged:: 2.1
+       ``assign``, to set the value.
     """
 
     _impl = ConstantImpl

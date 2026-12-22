@@ -603,7 +603,7 @@ class PReLU(Layer):
 
     Training changes them. Here they are set by hand, one per feature:
 
-    >>> _ = alpha.param.assign(np.array([[0.5, 0.25, 0.0]], dtype="float32"))
+    >>> _ = alpha.assign([[0.5, 0.25, 0.0]])
     >>> keras.ops.convert_to_numpy(model(data)["y"])
     array([[[-0.5 ,  2.  ,  0.  ],
             [ 4.  , -1.25,  6.  ]]], dtype=float32)

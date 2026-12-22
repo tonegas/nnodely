@@ -3,7 +3,8 @@ Training a Model
 
 At the end of this page you will be able to declare what a model minimizes,
 train it with any Keras optimizer, stop the training early, freeze some of
-its weights, and make the results reproducible.
+its weights, keep a Parameter inside a set, and make the results
+reproducible.
 
 **Prerequisites:** :doc:`models`, :doc:`data`.
 
@@ -290,7 +291,80 @@ A block is frozen the same way, ``block.freeze()``, or by its name from the
 larger model, ``model.freeze("block")``, to train the rest of the model
 around it (see :doc:`composition`).
 
-Step 7: reproducibility
+Step 7: keeping a Parameter inside a set
+----------------------------------------
+
+A physical coefficient often has a range: a mass is positive, and the pole
+of a stable first-order system lies between 0 and 1. ``constraint=`` keeps a
+:class:`~nnodely.Parameter` inside such a set while it is trained. The
+constraints are in :mod:`nnodely.constraints`. Here the coefficient of ``y``
+is the pole, kept between 0 and 1, and the coefficient of ``u`` is kept
+positive:
+
+.. code-block:: python
+
+   from nnodely import Parameter
+   from nnodely import constraints as C
+
+   pole = Parameter("pole", value=0.5, constraint=C.Interval(0.0, 1.0))
+   gain = Parameter("gain", value=0.1, constraint=C.Positive())
+   y_stable = Output("y_stable", pole * y_now + gain * u)
+   stable = Modely("stable", inputs=[y, u], outputs=[y_stable])
+   stable.minimize("one_step", y_stable, TimeSelect(-1)(y)).build()
+
+   stable_data = DataLoader(stable, source={k: v[:800] for k, v in signals.items()})
+   stable.train(stable_data, epochs=50, batch_size=32, lr=1e-2, verbose=False)
+   print(stable.parameters)
+   print(pole.value.round(2), gain.value.round(2))
+
+.. code-block:: text
+   :class: output
+
+   ┏━━━━━┳━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+   ┃ idx ┃ parameter ┃ seq ┃ tw ┃ dim  ┃ values ┃ trainable ┃ constraint                  ┃
+   ┡━━━━━╇━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+   │ 0   │ pole      │ ()  │ -  │ (1,) │ 1      │ yes       │ Interval(low=0.0, high=1.0) │
+   │ 1   │ gain      │ ()  │ -  │ (1,) │ 1      │ yes       │ Positive(eps=0.0)           │
+   ├─────┼───────────┼─────┼────┼──────┼────────┼───────────┼─────────────────────────────┤
+   │     │ total     │     │    │      │ 2      │ 2         │                             │
+   └─────┴───────────┴─────┴────┴──────┴────────┴───────────┴─────────────────────────────┘
+   [0.9] [0.5]
+
+The table shows the constraint of each Parameter that has one. The pole
+learned is inside its set, and so is every value training passes through.
+The constraint acts on the dim axes of the value: every sample of the window
+and every step of the sequence is a set of its own. Vectors and matrices
+have constraints of their own, such as :class:`~nnodely.constraints.Simplex`
+or :class:`~nnodely.constraints.PositiveDefinite` (see
+:doc:`../api/constraints`).
+
+A constraint keeps the value inside by one of two methods,
+:class:`~nnodely.constraints.ConstraintMethod`:
+
+- ``ConstraintMethod.PROJECT``, or ``"project"``, the default: after every
+  step of the optimizer, a value that left the set moves back into it, to its
+  nearest point (for ``Inertia``, to the nearest ``Σ``). An optimum on the
+  boundary is reached exactly.
+- ``ConstraintMethod.TRANSFORM``, or ``"transform"``: the model computes the
+  value as ``f(z)`` of a free variable ``z``, always inside the set. The
+  gradient flows through ``f``, and the boundary is reached only in the
+  limit.
+
+``assign`` sets the value of a built model. It checks
+the value against the set, and with ``TRANSFORM`` it sets the ``z`` of the
+value:
+
+.. code-block:: python
+
+   pole.assign(0.8)
+   print(pole.value)
+
+.. code-block:: text
+   :class: output
+
+   [0.8]
+
+Step 8: reproducibility
 -----------------------
 
 :func:`~nnodely.set_seed` seeds Python, NumPy and the backend together. Call
@@ -326,6 +400,26 @@ Common errors
      - A weight is frozen, or the learning rate is too low or too high.
      - Check the ``trainable`` column of ``model.parameters``; try another
        ``lr``.
+   * - ``the value given is outside the set of its constraint``
+     - The value declared, or the one assigned, is outside the set.
+     - Give a value inside the set.
+   * - ``no z gives the value``
+     - With ``method='transform'``, the value is one ``f`` does not reach:
+       on the boundary of the set, or a rotation by half a turn.
+     - Give another value, or use ``method='project'``.
+   * - ``compiles no det``, ``fails on solve``, ``exports no solve``
+     - A ``Rotation(closed_form=False)``, computed by the ``det`` and
+       ``solve`` of the backend: TensorFlow does not compile ``det`` and
+       PyTorch ``solve`` with ``jit_compile=True``, and ``export_onnx`` does
+       not export ``solve`` on PyTorch and JAX.
+     - Use ``closed_form=True`` or ``"auto"``, the default.
+   * - ``A constraint of your own is not supported``
+     - A subclass of ``constraints.Constraint`` given to a Parameter.
+     - Use a constraint of :mod:`nnodely.constraints`.
+   * - ``needs the last two axes of dim equal``
+     - A constraint on matrices, on a Parameter whose dim does not end with
+       ``(k, k)``.
+     - Declare the matrices last, as ``dim=(k, k)``.
 
 See also
 --------
@@ -334,4 +428,4 @@ See also
 :meth:`Modely.train <nnodely.Modely.train>`,
 :attr:`Modely.parameters <nnodely.Modely.parameters>`,
 :meth:`Modely.freeze <nnodely.Modely.freeze>`, :class:`~nnodely.Parameter`,
-:func:`~nnodely.set_seed`.
+:mod:`nnodely.constraints`, :func:`~nnodely.set_seed`.

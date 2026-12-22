@@ -77,7 +77,8 @@ class EquationFunction(StrEnum):
     """The functions :class:`EquationLearner` takes by name.
 
     A member is also the string of its value: ``EquationFunction.SIN`` and
-    ``"sin"`` are the same function, in any case. Each names an nnodely
+    ``"sin"`` are the same function, in any case. Messages, reprs, printed
+    tables and saved models write the string. Each names an nnodely
     layer: ``SIN`` is :class:`Sin`, ``LEAKY_RELU`` is :class:`LeakyReLU`.
     ``ADD``, ``SUBTRACT``, ``MULTIPLY``, ``DIVIDE``, ``POWER``, ``MOD``,
     ``MAXIMUM``, ``MINIMUM`` and ``ATAN2`` take two arguments, the others one.

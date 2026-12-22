@@ -6,6 +6,30 @@ All notable changes to nnodely are recorded here. The format follows
 
 ## [2.1.0]
 
+### Added
+
+- **Constraints on Parameters**: `Parameter(..., constraint=c)` keeps the
+  value inside a set while the model trains, with the constraints of
+  `nnodely.constraints`. `Interval` and `Positive` bound each value;
+  `Increasing`, `Decreasing`, `Simplex`, `UnitNorm` and `MaxNorm` act along a
+  dim axis, or along all of dim; `Symmetric`, `PositiveDefinite`, `Rotation`
+  (of 2, 3 or 4 axes) and `SpectralNorm` act on matrices, and `Inertia` on
+  inertias held as matrices or as their six values. A constraint acts on the
+  dim axes: every sample of the window and every step of the sequence is a
+  set of its own. `constraint=(low, high)` is `Interval(low, high)`. A
+  constraint of your own is not supported yet. `Rotation(closed_form=...)`
+  computes its determinant and transform written out, by the backend, or by
+  the faster that runs, the default. A model saved with constraints keeps
+  them, and `model.parameters` shows them in a column of their own.
+- **`ConstraintMethod`**, exported by `nnodely` as the other options, says
+  how a constraint keeps the value inside. `PROJECT`, the default, moves a
+  value that left the set back into it after every step of the optimizer.
+  `TRANSFORM` computes the value as `f(z)` of a free variable `z`, always
+  inside the set.
+- **`Parameter.assign(value)`** and `Constant.assign(value)` set the value of
+  a built model, checked against the constraint. With `TRANSFORM` they set
+  the `z` of the value.
+
 ### Changed
 
 - **`NNODELY_AI_GUIDE.md`**, the reference for AI coding assistants, moved
@@ -55,7 +79,11 @@ All notable changes to nnodely are recorded here. The format follows
 - **`Integrate(substeps=n)`** and `IntegrateStep(substeps=n)` integrate each
   step of a state in `n` equal parts, each a step of the method of `dt / n`,
   with the inputs held: a fast equation stays stable at the step of the data.
-- **The save format is version 20.** It reads versions 18, 19 and 20.
+- **`Modely.import_keras` no longer reads the `.keras` files of nnodely
+  2.0**: a Parameter or a Constant now writes its shape, sequence, window and
+  dim, where it wrote the sizes of its value alone. Export the model again:
+  `Modely.load` reads what 2.0 saved, and `export_keras` writes the new file.
+- **The save format is version 21.** It reads versions 18, 19, 20 and 21.
 
 ### Removed
 

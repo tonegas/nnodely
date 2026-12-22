@@ -182,15 +182,13 @@ def test_training_values_fir_linear():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
@@ -262,15 +260,13 @@ def test_training_values_fir_linear_only_model():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
@@ -346,15 +342,13 @@ def test_training_values_fir_linear_more_samples():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
@@ -430,13 +424,11 @@ def test_training_values_linear_fir_window():
 
     assert lin_out.weights["kernel"].param is not None
     assert lin_out.weights["bias"].param is not None
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
 
     def reset_weights():
-        lin_out.weights["kernel"].param.assign([[-1.0], [-5.0]])
-        lin_out.weights["bias"].param.assign([1.0])
-        fir_weight.assign([4.0, 5.0])
+        lin_out.weights["kernel"].assign([[-1.0], [-5.0]])
+        lin_out.weights["bias"].assign([1.0])
+        fir_kernel.assign([4.0, 5.0])
 
     def assert_weights(kernel, bias, fir_kernel):
         np.testing.assert_allclose(
@@ -509,15 +501,13 @@ def test_training_values_fir_and_linear_closed_loop():
     body1 = Modely("body1", inputs=[input1], outputs=[output1]).build()
     body2 = Modely("body2", inputs=[input2], outputs=[output2]).build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert lin_out.weights["kernel"].param is not None
     assert lin_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        lin_out.weights["kernel"].param.assign([[1.0]])
-        lin_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        lin_out.weights["kernel"].assign([[1.0]])
+        lin_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(

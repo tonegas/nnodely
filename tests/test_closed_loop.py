@@ -813,8 +813,7 @@ def test_a_parameter_is_one_weight_for_a_loop_body_and_the_outer_model():
     )
 
     # Assigned once, the gain changes inside the loop and outside alike.
-    assert g.param is not None
-    g.param.assign([3.0])  # g has no tw: its value is (1,)
+    g.assign([3.0])  # g has no tw: its value is (1,)
     result = model({"shared_seed": seed_values})
     np.testing.assert_allclose(
         to_numpy(result["shared_loop"]).ravel(), [3.0, 9.0, 27.0]
