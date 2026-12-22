@@ -1041,7 +1041,7 @@ def test_placed_memberships_follow_their_centers():
     )
     # The middle center moves to 2: the triangles of 0 and 2 reach each
     # other, 2 away, and the rectangle of 3 starts halfway to 2.
-    centers.param.assign(np.array([0.0, 2.0, 3.0], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([0.0, 2.0, 3.0], dtype=np.float32))
     result = model(values)
     np.testing.assert_allclose(
         to_numpy(result["follow_triangles"])[:, 0], [[0.5, 0.5, 0], [0, 0.5, 0.5]]
@@ -1085,7 +1085,7 @@ def test_membership_widths_take_a_parameter():
         np.testing.assert_allclose(
             to_numpy(result[name]).reshape(np.shape(value)), value, rtol=1e-5
         )
-    radius.param.assign(np.array([0.5, 0.5], dtype=np.float32))  # type: ignore
+    radius.assign(np.array([0.5, 0.5], dtype=np.float32))
     np.testing.assert_allclose(
         to_numpy(model(values)["width_leaning"]).ravel(), [0.0, 0.0]
     )
@@ -1191,8 +1191,8 @@ def test_membership_widths_of_zero_or_below_give_no_nan():
     data = DataLoader(model, source={"nan_x": samples})
 
     for width in (0.0, -1.0):
-        radius.param.assign(np.array([width], dtype=np.float32))  # type: ignore
-        sigma.param.assign(np.array([width], dtype=np.float32))  # type: ignore
+        radius.assign(np.array([width], dtype=np.float32))
+        sigma.assign(np.array([width], dtype=np.float32))
         result = model({"nan_x": samples.reshape(-1, 1, 1)})
         assert all(np.isfinite(to_numpy(value)).all() for value in result.values())
         model.train(data, epochs=1, batch_size=3, optimizer="sgd", verbose=False)
@@ -1252,7 +1252,7 @@ def test_fuzzify_plot_draws_the_memberships_as_they_are_now():
     np.testing.assert_allclose(marks, [0.0, 1.0, 2.0])
 
     # By default the outer gap beyond each end is drawn too.
-    centers.param.assign(np.array([0.0, 2.0, 4.0], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([0.0, 2.0, 4.0], dtype=np.float32))
     for layer in (fuzzy, memberships):
         grid, values, marks = _drawn(layer.plot(points=9), 3)
         np.testing.assert_allclose(grid, np.linspace(-2.0, 6.0, 9))

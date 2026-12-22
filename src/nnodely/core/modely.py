@@ -4,6 +4,7 @@ import warnings
 from collections.abc import Mapping
 from typing import Any, Callable, Literal, cast
 
+from nnodely import constraints
 from nnodely.core import export, validation
 from nnodely.core.dag import (
     _free_name,
@@ -668,7 +669,8 @@ class Modely:
         # NumPy arrays run as the setter of jit_compile set the Keras model,
         # and come back as NumPy arrays; tensors run op by op, gradient kept.
         model = self._keras_inference_model
-        results = model(arrays) if tensors else model.predict_on_batch(arrays)
+        with constraints._running(compiled=not tensors and model.jit_compile):
+            results = model(arrays) if tensors else model.predict_on_batch(arrays)
         names = [output.name for output in self._outputs]
         twins = sorted({name for name in names if names.count(name) > 1})
         if twins:
@@ -730,8 +732,7 @@ class Modely:
                 "several stages, or in substeps, which needs the stages of a "
                 "rollout: run the model rolled out, model.loop() or a Loop "
                 "(model.loop(seq=1) for one step from states read from the "
-                "data), or integrate by IntegrationMethod.EULER without "
-                "substeps."
+                "data), or integrate by method='euler' without substeps."
             )
 
     def _check_block_input(self, node: Input, stream) -> None:
@@ -1196,7 +1197,6 @@ class Modely:
 
         Basic Examples
         --------------
-        >>> import keras
         >>> from nnodely import Constant, Input, Modely, Output, Parameter
         >>> x = Input("x", tw=1)
         >>> p = Parameter("p", value=[3.0])
@@ -1209,12 +1209,12 @@ class Modely:
         A new build keeps the weights; ``keep_weights=False`` starts them
         again from their declared value:
 
-        >>> _ = p.param.assign([7.0])
+        >>> _ = p.assign(7.0)
         >>> model = model.build()
-        >>> keras.ops.convert_to_numpy(p.param)
+        >>> p.value
         array([7.], dtype=float32)
         >>> model = model.build(keep_weights=False)
-        >>> keras.ops.convert_to_numpy(p.param)
+        >>> p.value
         array([3.], dtype=float32)
 
         Possible Issues
@@ -1720,9 +1720,10 @@ class Modely:
         ``KeyError``.
 
         The table gives the name, ``seq``, ``tw`` and ``dim`` of each, its
-        number of values, and whether training changes it. When the models it
-        calls have Parameters, a ``model`` column tells whose each is, and the
-        rows of each model stand together, between rules. A Parameter is
+        number of values, and whether training changes it. A ``constraint``
+        column shows the constraint of each, when one has a constraint. When
+        the models it calls have Parameters, a ``model`` column tells whose
+        each is, and the rows of each model stand together, between rules. A Parameter is
         listed with the first model whose graph reaches it. The
         last row totals the values of all the Parameters and of the trainable
         ones.
@@ -2857,23 +2858,30 @@ class Modely:
             jit_compile=self._jit_compile,  # pyright: ignore[reportArgumentType]
             run_eagerly=self._jit_compile is False,
         )
-        history = self._keras_model.fit(
-            x=x_data,
-            y=mask,
-            epochs=epochs,
-            batch_size=batch_size,
-            shuffle=shuffle,
-            verbose=0,  # type: ignore
-            callbacks=[
-                *(
-                    [_LossTable(epochs, [m["name"] for m in self._minimizers])]
-                    if verbose
-                    else []
-                ),
-                *([stopper] if stopper is not None else []),
-            ],
-            validation_data=validation_data,
-        )
+        with constraints._running(compiled=self._keras_model.jit_compile):
+            history = self._keras_model.fit(
+                x=x_data,
+                y=mask,
+                epochs=epochs,
+                batch_size=batch_size,
+                shuffle=shuffle,
+                verbose=0,  # type: ignore
+                callbacks=[
+                    *(
+                        [_LossTable(epochs, [m["name"] for m in self._minimizers])]
+                        if verbose
+                        else []
+                    ),
+                    *([stopper] if stopper is not None else []),
+                ],
+                validation_data=validation_data,
+            )
+        if resolved_optimizer.use_ema:
+            # Keras writes the moving average into the variables at the end
+            # of fit, after the last projection: project it as well.
+            for variable in self._keras_model.trainable_variables:
+                if variable.constraint is not None:
+                    variable.assign(variable.constraint(variable))
 
         return TrainResult(
             model=self.name,
@@ -2936,7 +2944,7 @@ class Modely:
         >>> outer = outer.build()
         >>> flat = outer.flatten().build()
         >>> sample = {"u": np.array([[[3.0]]])}
-        >>> _ = outer.parameters["b"].param.assign([5.0])
+        >>> _ = outer.parameters["b"].assign(5.0)
         >>> keras.ops.convert_to_numpy(outer(sample)["z"]), keras.ops.convert_to_numpy(flat(sample)["z"])
         (array([[[16.]]], dtype=float32), array([[[16.]]], dtype=float32))
 
@@ -3182,7 +3190,7 @@ class Modely:
         >>> x = Input("x", tw=1)
         >>> b = Parameter("b", value=[1.0])
         >>> model = Modely("offset", inputs=[x], outputs=[Output("y", x + b)]).build()
-        >>> _ = b.param.assign([5.0])
+        >>> _ = b.assign(5.0)
         >>> model.save("offset_model")
         >>> loaded = Modely.load("offset_model")
         >>> loaded.built

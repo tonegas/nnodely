@@ -260,7 +260,7 @@ A layer with weights, and the stream it returns, give them by name with
 
    kernel, bias = slope.weights["kernel"], slope.weights["bias"]
    print(kernel.value.shape, bias.value.shape)
-   kernel.param.assign(np.zeros((3, 1), dtype="float32"))
+   kernel.assign(np.zeros((3, 1)))
    print(len(vehicle.parameters))
 
 .. code-block:: text
@@ -270,8 +270,9 @@ A layer with weights, and the stream it returns, give them by name with
    11
 
 The weights are :class:`~nnodely.Parameter` objects:
-:attr:`~nnodely.Modely.parameters` lists them, and :doc:`training` shows how
-to freeze them.
+:attr:`~nnodely.Modely.parameters` lists them,
+``assign`` sets their value, and :doc:`training`
+shows how to freeze them.
 
 Step 8: inspecting a model
 --------------------------

@@ -29,7 +29,8 @@ class IntegrationMethod(StrEnum):
     r"""The integration method of :class:`Integrate` and :class:`IntegrateStep`.
 
     A member is also the string of its value: ``IntegrationMethod.HEUN`` and
-    ``"heun"`` are the same ``method``.
+    ``"heun"`` are the same ``method``. Messages, reprs, printed tables and
+    saved models write the string.
 
     Every method is an explicit Runge-Kutta method of fixed step, as the
     fixed-step solvers ode1 to ode5 of Simulink. A method of several stages
@@ -610,7 +611,7 @@ class IntegrateStep(Layer):
                 f"{self.name}: IntegrateStep integrates a window of {rate.tw} "
                 "samples by the Euler rule only: the rate is known at the "
                 f"samples, and {self._method.value!r} reads it inside a step. "
-                "Use IntegrationMethod.EULER, or Integrate one sample per step "
+                "Use method='euler', or Integrate one sample per step "
                 "of a rollout."
             )
         if rate.tw != 1 and self._substeps != 1:
@@ -1041,7 +1042,7 @@ class Integrate:
                 f"{state.tw} samples, and {_solver_name(self._method, self._substeps)} "
                 "evaluates the rate inside the step, between the samples the "
                 "window holds. Declare the Input with tw=1, or integrate it by "
-                "IntegrationMethod.EULER without substeps, which evaluates the "
+                "method='euler' without substeps, which evaluates the "
                 "rate once a step."
             )
         self._state = state
@@ -1248,7 +1249,7 @@ def _check_integration(
                 f"{_solver_name(_method_of(node), _substeps_of(node))}, which a "
                 "rollout evaluates for the update of a state alone, "
                 "Integrate(dt=..., method=..., state=x)(rate). Give it a state, "
-                "or integrate it by IntegrationMethod.EULER without substeps."
+                "or integrate it by method='euler' without substeps."
             )
 
     readers: dict[int, list] = {}
@@ -1281,7 +1282,7 @@ def _check_integration(
                 f"{shown_solver}, which exists only once every stage is "
                 f"computed. Read the state {state.name!r} instead, or, to read "
                 f"that value within the step, integrate {state.name!r} by "
-                "IntegrationMethod.EULER without substeps, as every Integrate "
+                "method='euler' without substeps, as every Integrate "
                 "whose rate reads it."
             )
         outputs = [
@@ -1320,7 +1321,7 @@ def _check_integration(
                     f"computed from the integrated state {found[0].name!r}, "
                     "which moves during the stages of the step: compute it "
                     "from inputs and other states, or integrate by "
-                    "IntegrationMethod.EULER without substeps."
+                    "method='euler' without substeps."
                 )
 
 

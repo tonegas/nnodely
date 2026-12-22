@@ -41,5 +41,6 @@ the features of a stream (see :doc:`../guide/concepts` and the
    model
    data
    streams
+   constraints
    layers
    utilities

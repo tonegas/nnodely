@@ -1030,8 +1030,8 @@ def test_softmax_normalizes_every_value_of_each_sample():
 def _fir_weights(fir, kernel_shape, bias_shape):
     kernel = np.arange(np.prod(kernel_shape), dtype=np.float32)
     kernel = kernel.reshape(kernel_shape) / 10.0
-    fir.weights["kernel"].param.assign(kernel)
-    fir.weights["bias"].param.assign(np.full(bias_shape, 0.5, dtype=np.float32))
+    fir.weights["kernel"].assign(kernel)
+    fir.weights["bias"].assign(np.full(bias_shape, 0.5, dtype=np.float32))
     return kernel
 
 
@@ -1302,10 +1302,9 @@ def test_fir_takes_its_kernel_and_bias_from_parameters(
     }
 
     # Assigning the Parameters sets the filter.
-    assert w.param is not None and b.param is not None
     kernel = np.arange(np.prod(kernel_dim), dtype=np.float32).reshape(kernel_dim)
-    w.param.assign(kernel.reshape(w.param.shape) / 10.0)
-    b.param.assign(np.full(b.param.shape, 0.5, dtype=np.float32))
+    w.assign(kernel.reshape(w.value.shape) / 10.0)
+    b.assign(np.full(b.value.shape, 0.5, dtype=np.float32))
     values = np.random.default_rng(8).normal(size=(2, 3, 3)).astype(np.float32)
     result = to_numpy(model({"fir_param_x": values})["fir_param_out"])
 
@@ -1358,7 +1357,7 @@ def test_firs_given_one_parameter_share_its_weight(tmp_path):
     )
 
     # Changed through one Fir, the kernel changes for the other as well.
-    first.weights["kernel"].param.assign(np.array([0.0, 0.0, 2.0], dtype=np.float32))
+    first.weights["kernel"].assign(np.array([0.0, 0.0, 2.0], dtype=np.float32))
     result = model(data)
     np.testing.assert_allclose(to_numpy(result["fir_twin_first"]).ravel(), [6.0])
     np.testing.assert_allclose(to_numpy(result["fir_twin_second"]).ravel(), [60.0])
@@ -1641,9 +1640,9 @@ def test_prelu_and_batchnorm_compute_with_parameters():
     # They compute as Keras does: x * alpha below zero, then the input
     # normalized by the moving statistics, mean 0 and variance 1, scaled
     # by gamma and offset by beta.
-    parameters["as_parameters_prelu_alpha"].param.assign([[0.1, 0.2]])
-    parameters["as_parameters_norm_gamma"].param.assign([2.0, 3.0])
-    parameters["as_parameters_norm_beta"].param.assign([1.0, -1.0])
+    parameters["as_parameters_prelu_alpha"].assign([[0.1, 0.2]])
+    parameters["as_parameters_norm_gamma"].assign([2.0, 3.0])
+    parameters["as_parameters_norm_beta"].assign([1.0, -1.0])
     values = -np.ones((1, 3, 2), dtype=np.float32)
     result = model({"as_parameters_x": values})
     expected = np.array([0.1, 0.2]) * -1.0 * np.array([2.0, 3.0]) / np.sqrt(

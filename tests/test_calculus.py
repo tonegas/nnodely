@@ -317,8 +317,7 @@ def test_a_gradient_in_a_block_called_twice_in_a_loop_reads_the_state_of_its_cal
     np.testing.assert_allclose(to_numpy(result["gl_oa"]).ravel(), [0.0, 3.0, 6.0])
     np.testing.assert_allclose(to_numpy(result["gl_ob"]).ravel(), [0.0, 5.0, 10.0])
     assert [parameter.name for parameter in model.parameters] == ["gl_p"]
-    assert p.param is not None
-    p.param.assign([1.0])
+    p.assign([1.0])
     result = model(data)
     np.testing.assert_allclose(to_numpy(result["gl_oa"]).ravel(), [0.0, 4.0, 8.0])
     np.testing.assert_allclose(to_numpy(result["gl_ob"]).ravel(), [0.0, 6.0, 12.0])
@@ -2053,7 +2052,7 @@ def test_a_rollout_refuses_states_that_cannot_advance_together():
     ) as error:
         rollout("bad_read", inputs, [Output("bad_read_p", p_next)])
     assert "exists only once every stage is computed" in str(error.value)
-    assert "integrate 'bad_read_v' by IntegrationMethod.EULER" in str(error.value)
+    assert "integrate 'bad_read_v' by method='euler'" in str(error.value)
 
     inputs, p_next, v_next = _mass("bad_twice")
     with pytest.raises(ValueError, match="given as 2 outputs"):

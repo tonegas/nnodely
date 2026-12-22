@@ -1067,3 +1067,39 @@ def test_any_layer_can_declare_weights_held_by_parameters():
     assert not model.parameters["sc_scale"].trainable
     with pytest.raises(ValueError, match="scale must have the shape"):
         scale(Input("scale_c", dim=3, tw=1))
+
+
+def _built_with(*values):
+    x = Input("x", tw=1)
+    out = x
+    for value in values:
+        out = out * value
+    Modely("assign_model", inputs=[x], outputs=[Output("y", out)]).build()
+    return values
+
+
+def test_assign_sets_the_value_of_a_built_parameter_or_constant():
+    p, c = _built_with(
+        Parameter("p", value=np.zeros((1, 2, 3)), tw=1, dim=(2, 3)),
+        Constant("c", value=1.0),
+    )
+    assert p.assign(np.arange(6.0).reshape(1, 2, 3)) is p
+    np.testing.assert_allclose(p.value, [[[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]])
+    # A list of as many numbers fills the value in its order.
+    p.assign([5.0, 4.0, 3.0, 2.0, 1.0, 0.0])
+    np.testing.assert_allclose(p.value, [[[5.0, 4.0, 3.0], [2.0, 1.0, 0.0]]])
+    c.assign(2.0)
+    np.testing.assert_allclose(c.value, [2.0])
+
+
+def test_assign_refuses_a_value_of_another_layout():
+    (p,) = _built_with(Parameter("p", value=np.zeros((1, 2, 3)), tw=1, dim=(2, 3)))
+    with pytest.raises(ValueError, match=r"shape error, a value of shape \(1, 3, 2\)"):
+        p.assign(np.zeros((1, 3, 2)))
+    with pytest.raises(ValueError, match="the 6 values as a list"):
+        p.assign([1.0, 2.0])
+
+
+def test_assign_needs_a_built_model():
+    with pytest.raises(ValueError, match="build it first"):
+        Parameter("p", value=1.0).assign(2.0)

@@ -255,7 +255,7 @@ def test_composition_shares_the_body_weights():
     body = Modely(
         "share_body", inputs=[u], outputs=[Output("share_out", body_fir)]
     ).build()
-    body_fir.weights["kernel"].param.assign(np.array([[1.0], [10.0]], dtype=np.float32))
+    body_fir.weights["kernel"].assign(np.array([[1.0], [10.0]], dtype=np.float32))
 
     z = Input("share_z", dim=1, tw=2)
     composed = Modely(
@@ -340,8 +340,8 @@ def test_composition_shares_parameters_and_constants():
         atol=1e-5,
     )
 
-    assert gain.param is not None and offset.value is not None
-    gain.param.assign(np.full((1,), 10.0, dtype=np.float32))
+    assert offset.value is not None
+    gain.assign(np.full((1,), 10.0, dtype=np.float32))
     np.testing.assert_allclose(
         to_numpy(composed({"pc_z": np.full((1, 1, 1), 2.0, dtype=np.float32)})["o"]),
         np.full((1, 1, 1), 2.0 * 10.0 + 1.0, dtype=np.float32),
@@ -380,7 +380,7 @@ def test_rebuilding_a_model_keeps_its_weights():
     u = Input("rebuild_u", dim=1, tw=1)
     fir = Fir(features=1, bias=False)([u])
     model = Modely("rebuild_model", inputs=[u], outputs=[Output("o", fir)]).build()
-    fir.weights["kernel"].param.assign(np.full((1, 1), 7.0, dtype=np.float32))
+    fir.weights["kernel"].assign(np.full((1, 1), 7.0, dtype=np.float32))
 
     model.build()
 
@@ -405,7 +405,7 @@ def test_building_without_keeping_the_weights_initializes_every_one():
     ).build()
     drawn = to_numpy(model.parameters["reinit_fir_kernel"].param).copy()
     for parameter in model.parameters:
-        parameter.param.assign(np.full(parameter.param.shape, 3.0, np.float32))
+        parameter.assign(np.full(parameter.param.shape, 3.0, np.float32))
     # Training mode moves the statistics.
     assert model._keras_model is not None
     model._keras_model(
@@ -463,8 +463,8 @@ def test_building_without_keeping_the_weights_reaches_blocks_bodies_and_keras_la
             Output("reach_rollout", rollout),
         ],
     ).build()
-    block_gain.param.assign([5.0])  # type: ignore
-    body_gain.param.assign([5.0])  # type: ignore
+    block_gain.assign([5.0])
+    body_gain.assign([5.0])
     dense.weights[0].assign([[5.0]])
 
     model.build(keep_weights=False)
@@ -491,7 +491,7 @@ def test_a_block_on_a_dynamic_sequence_keeps_its_weights_on_a_fixed_one(layer):
         outputs=[Output(f"{name}_out", layer(name=f"{name}_layer")([s]))],
     ).build()
     for parameter in block.parameters:
-        parameter.param.assign(np.full(parameter.param.shape, 0.5, np.float32))
+        parameter.assign(np.full(parameter.param.shape, 0.5, np.float32))
     r = Input(f"{name}_r", seq=5, tw=1)
     model = Modely(
         f"{name}_model", inputs=[r], outputs=[Output(f"{name}_y", block([r]))]
@@ -515,7 +515,7 @@ def test_composition_rejects_a_block_whose_input_shape_changes():
     u = Input("fit_u", dim=1, tw=1)
     body_fir = Fir(features=1, bias=False)([u])
     body = Modely("fit_body", inputs=[u], outputs=[Output("fit_out", body_fir)]).build()
-    body_fir.weights["kernel"].param.assign(np.full((1, 1), 5.0, dtype=np.float32))
+    body_fir.weights["kernel"].assign(np.full((1, 1), 5.0, dtype=np.float32))
 
     # Three features where the block was built for one: the call is refused.
     wide = Input("fit_wide", dim=3, tw=1)
@@ -650,8 +650,8 @@ def test_layers_created_apart_have_their_own_weights_whatever_their_names(tmp_pa
         first.weights["kernel"].param is not None
         and second.weights["kernel"].param is not None
     )
-    first.weights["kernel"].param.assign(np.full((2, 1), 1.0, dtype=np.float32))
-    second.weights["kernel"].param.assign(np.full((2, 1), 3.0, dtype=np.float32))
+    first.weights["kernel"].assign(np.full((2, 1), 1.0, dtype=np.float32))
+    second.weights["kernel"].assign(np.full((2, 1), 3.0, dtype=np.float32))
 
     assert model._keras_inference_model is not None
     keras_names = [layer.name for layer in model._keras_inference_model.layers]
@@ -831,7 +831,7 @@ def test_models_gives_the_called_model_itself():
     assert sub_model1.parameters["sub_gain"] is model2.parameters["sub_gain"]
 
     # Not a copy: a weight changed shows through both.
-    gain.param.assign([5.0])  # type: ignore
+    gain.assign([5.0])
     one = np.ones((1, 1, 1), dtype=np.float32)
     np.testing.assert_allclose(
         to_numpy(sub_model1({"sub_x": one})["sub_out"]), [[[5.0]]]

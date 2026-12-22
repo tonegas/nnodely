@@ -5,6 +5,8 @@ from pathlib import Path
 import keras
 import numpy as np
 
+from nnodely import constraints
+
 
 def _traces_backward_pass(model) -> bool:
     """True if any layer of the graph evaluates a backward pass of its own.
@@ -239,15 +241,16 @@ def export_onnx(
 
     # Every axis fixed: the torch exporter keeps no dynamic axis right, and
     # jax2onnx none through nnodely's layers.
-    export_model.export(
-        file,
-        format="onnx",
-        verbose=verbose,
-        input_signature=_static_input_signature(
-            export_model, batch_size, seq, model.name
-        ),
-        opset_version=opset_version,
-    )
+    with constraints._running(exporting_onnx=True):
+        export_model.export(
+            file,
+            format="onnx",
+            verbose=verbose,
+            input_signature=_static_input_signature(
+                export_model, batch_size, seq, model.name
+            ),
+            opset_version=opset_version,
+        )
     _refuse_unknown_operators(file, model.name)
     _set_onnx_io_names(model, file, seq)
 

@@ -175,8 +175,9 @@ We use:
       self._method = IntegrationMethod(method)  # an unknown name fails here
   ```
 
-  Configs, error messages and printed tables hold `member.value`, so a saved
-  model holds plain strings. Open sets stay strings, as Keras keeps them:
+  Configs, reprs, error messages and printed tables hold `member.value`, so a
+  saved model holds plain strings. Examples may write either form, both being
+  accepted; the docstring of the enum says which string each member is. Open sets stay strings, as Keras keeps them:
   optimizer, loss and initializer names. So does a word among numbers, such
   as `seq=-1` or `"dyn"`, which a user writes without importing anything.
 

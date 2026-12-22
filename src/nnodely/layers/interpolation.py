@@ -13,6 +13,7 @@ class InterpolationMode(StrEnum):
 
     A member is also the string of its value: ``InterpolationMode.POLYNOMIAL``
     and ``"polynomial"`` are the same ``mode``, in upper or lower case.
+    Messages, reprs, printed tables and saved models write the string.
 
     Attributes
     ----------

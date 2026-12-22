@@ -42,7 +42,8 @@ class OnShort(StrEnum):
     sample, ``on_short=``.
 
     A member is also the string of its value: ``OnShort.SKIP`` and ``"skip"``
-    are the same.
+    are the same. Messages, reprs, printed tables and saved models write the
+    string.
 
     Attributes
     ----------

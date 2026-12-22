@@ -75,6 +75,7 @@ from nnodely import (
     Sinh,
     Square,
 )
+from nnodely import constraints as C
 from nnodely.core.layer import Identity, Layer
 from nnodely.layers.partitions import Select
 from conftest import to_numpy
@@ -1536,6 +1537,99 @@ def test_export_keras_leaves_minimizers_out(tmp_path):
     )
 
 
+def _constrained_model():
+    x = Input("constrained_x", dim=2, tw=1)
+    bounded = Parameter(
+        "bounded",
+        value=[0.2, 0.7],
+        constraint=C.Interval(0.0, 1.0, method=C.ConstraintMethod.TRANSFORM),
+    )
+    positive = Parameter("positive", dim=2, constraint=C.Positive(1e-3))
+    out = Output("constrained_y", bounded * x + positive)
+    return Modely("constrained", inputs=[x], outputs=[out]).build()
+
+
+def test_a_constraint_is_saved_with_its_parameter(tmp_path):
+    model = _constrained_model()
+    model.save(tmp_path / "saved")
+    restored = Modely.load(tmp_path / "saved")
+
+    for name in ("bounded", "positive"):
+        before, after = model.parameters[name], restored.parameters[name]
+        assert repr(after.constraint) == repr(before.constraint)
+        np.testing.assert_allclose(after.value, before.value, rtol=1e-6)
+    # Transformed, the variable holds z: loaded, it gives the same value.
+    np.testing.assert_allclose(
+        restored.parameters["bounded"].value, [0.2, 0.7], rtol=1e-6
+    )
+
+
+def test_export_keras_computes_a_transformed_parameter_as_the_model_does(tmp_path):
+    model = _constrained_model()
+    inputs = {"constrained_x": np.ones((1, 1, 2), dtype=np.float32)}
+    expected = model(dict(inputs))["constrained_y"]
+
+    model.export_keras(tmp_path, "constrained")
+    restored = Modely.import_keras(tmp_path / "constrained.keras")
+    result = restored(inputs, training=False)  # type: ignore
+
+    np.testing.assert_allclose(
+        to_numpy(result["constrained_y"]), to_numpy(expected), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("k", [2, 3, 4])
+def test_a_transformed_rotation_exports_to_onnx(tmp_path, k):
+    pytest.importorskip("onnxruntime")
+    value, _ = np.linalg.qr(np.random.default_rng(k).normal(size=(k, k)))
+    value[:, 0] *= np.linalg.det(value)  # a rotation, not a reflection
+    x = Input("rotation_x", dim=(k, k), tw=1)
+    rotation = Parameter(
+        "rotation",
+        value=value,
+        constraint=C.Rotation(method=C.ConstraintMethod.TRANSFORM),
+    )
+    model = Modely(
+        "rotation", inputs=[x], outputs=[Output("rotation_out", x * rotation)]
+    ).build()
+    inputs = {"rotation_x": np.ones((1, 1, k, k), dtype=np.float32)}
+    expected = to_numpy(model(inputs)["rotation_out"])
+
+    model.export_onnx(tmp_path, "rotation")
+    result = Modely.run_onnx(tmp_path / "rotation.onnx", inputs, return_dict=True)
+
+    assert isinstance(result, dict)
+    np.testing.assert_allclose(expected[0, 0], value, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        to_numpy(result["rotation_out"]), expected, rtol=1e-5, atol=1e-5
+    )
+
+
+def test_a_transformed_rotation_by_the_backend_exports_to_onnx_on_tensorflow_alone(
+    tmp_path,
+):
+    pytest.importorskip("onnxruntime")
+    x = Input("rotation_x", dim=(3, 3), tw=1)
+    rotation = Parameter(
+        "rotation",
+        value=np.eye(3),
+        constraint=C.Rotation(closed_form=False, method=C.ConstraintMethod.TRANSFORM),
+    )
+    model = Modely(
+        "rotation", inputs=[x], outputs=[Output("rotation_out", x * rotation)]
+    ).build()
+
+    if keras.backend.backend() == "tensorflow":
+        model.export_onnx(tmp_path, "rotation")
+        assert (tmp_path / "rotation.onnx").exists()
+    else:
+        with pytest.raises(ValueError, match="export_onnx exports no solve"):
+            model.export_onnx(tmp_path, "rotation")
+    # The model still runs by the backend's solve after the export.
+    assert not C._exporting_onnx
+    model({"rotation_x": np.ones((1, 1, 3, 3), dtype=np.float32)})
+
+
 def test_export_onnx_leaves_minimizers_out(tmp_path):
     pytest.importorskip("onnxruntime")
     model = _minimized_model()
@@ -1567,8 +1661,7 @@ def _fir_model(name, gain):
     x = Input(f"{name}_x", tw=2)
     fir = Fir(features=1, bias=False)(x)  # left unnamed
     model = Modely(name, inputs=[x], outputs=[Output(f"{name}_out", fir)]).build()
-    assert fir.weights["kernel"].param is not None
-    fir.weights["kernel"].param.assign(np.full((2, 1), gain, dtype=np.float32))
+    fir.weights["kernel"].assign(np.full((2, 1), gain, dtype=np.float32))
     return model, fir
 
 
@@ -1583,8 +1676,7 @@ def test_a_loaded_layer_keeps_its_name_and_its_own_weights(tmp_path):
     loaded_fir = next(node for node in loaded._order if isinstance(node, Fir))
     # One name, two layers: a layer is told apart by the object it comes from.
     assert loaded_fir.name == ours.name
-    assert ours.weights["kernel"].param is not None
-    ours.weights["kernel"].param.assign(np.ones((2, 1), dtype=np.float32))
+    ours.weights["kernel"].assign(np.ones((2, 1), dtype=np.float32))
 
     x = model._inputs[0]
     both = Modely(
@@ -1606,10 +1698,7 @@ def test_a_reloaded_model_stays_apart_from_its_original(tmp_path):
     original, fir = _fir_model("reload", 1.0)
     original.save(tmp_path / "reload")
     copy = Modely.load(tmp_path / "reload")
-    assert fir.weights["kernel"].param is not None
-    fir.weights["kernel"].param.assign(
-        np.full((2, 1), 2.0, dtype=np.float32)
-    )  # trained on
+    fir.weights["kernel"].assign(np.full((2, 1), 2.0, dtype=np.float32))  # trained on
 
     z = Input("reload_z", tw=2)
     both = Modely(
@@ -1643,8 +1732,7 @@ def test_one_file_loaded_twice_gives_two_models(tmp_path):
     model.save(tmp_path / "twice")
     first, second = Modely.load(tmp_path / "twice"), Modely.load(tmp_path / "twice")
     second_fir = next(node for node in second._order if isinstance(node, Fir))
-    assert second_fir.weights["kernel"].param is not None
-    second_fir.weights["kernel"].param.assign(np.full((2, 1), 5.0, dtype=np.float32))
+    second_fir.weights["kernel"].assign(np.full((2, 1), 5.0, dtype=np.float32))
 
     np.testing.assert_allclose(
         to_numpy(first({"twice_x": _WINDOW_OF_ONES})["twice_out"]), [[[2.0]]]
@@ -1723,11 +1811,10 @@ def test_a_model_saved_without_weights_loads_as_freshly_built(tmp_path):
     model = Modely(
         "architecture", inputs=[x], outputs=[Output("architecture_out", fir * gain)]
     ).build()
-    assert fir.weights["kernel"].param is not None and gain.param is not None
-    fir.weights["kernel"].param.assign(
+    fir.weights["kernel"].assign(
         np.full((2, 1), 5.0, dtype=np.float32)
     )  # as if trained
-    gain.param.assign([7.0])
+    gain.assign([7.0])
 
     path = tmp_path / "architecture"
     model.save(path)
@@ -1974,7 +2061,7 @@ def test_a_model_called_in_a_loop_body_and_outside_is_one_model_once_loaded(tmp_
     loaded = Modely.load(saved)
     assert [m.name for m in loaded.models] == [m.name for m in model.models]
     # One model, so one gain: changing it changes both of its calls.
-    loaded.models["cl_scaled"].parameters["cl_gain"].param.assign([1.0])
+    loaded.models["cl_scaled"].parameters["cl_gain"].assign([1.0])
     result = loaded(dict(inputs))
     np.testing.assert_allclose(to_numpy(result["cl_once"]).ravel(), [1.0, 1.0])
     np.testing.assert_allclose(
@@ -2233,9 +2320,9 @@ def _moving_centers_model():
         ],
     ).build()
     # As if trained: the centers and the widths moved from where they started.
-    centers.param.assign(np.array([-0.2, 0.6, 1.3], dtype=np.float32))  # type: ignore
-    width.param.assign(np.array([0.5, 0.8], dtype=np.float32))  # type: ignore
-    sigma.param.assign(np.array([0.7], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([-0.2, 0.6, 1.3], dtype=np.float32))
+    width.assign(np.array([0.5, 0.8], dtype=np.float32))
+    sigma.assign(np.array([0.7], dtype=np.float32))
     return model
 
 
