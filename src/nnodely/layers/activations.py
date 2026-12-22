@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import keras
 
+from nnodely.core.checks import (
+    _checked_bool,
+    _checked_float,
+    _checked_int,
+    _is_int,
+    _refuse,
+)
 from nnodely.core.layer import Layer
+from nnodely.core.shape import resolve_tensor_axis
 
 
 class ReLU(Layer):
@@ -51,10 +59,12 @@ class ReLU(Layer):
     Raises
     ------
     ValueError
-        If ``max_value``, ``negative_slope`` or ``threshold`` is negative
-        ("cannot be a negative value"). The layer raises when it is called.
+        If ``max_value``, ``negative_slope`` or ``threshold`` is negative or
+        nan ("max_value is a non-negative number"), where the layer is
+        configured.
     TypeError
         If the layer is called before it is configured, ``ReLU(x)``.
+        If one of them is not a number ("threshold is a non-negative number").
 
     See Also
     --------
@@ -164,12 +174,12 @@ class ReLU(Layer):
     >>> ReLU()(x).shape
     Shape(S=(), T=None, D=(5,))
 
-    A negative setting raises when the layer is called:
+    A negative setting raises where the layer is configured:
 
-    >>> ReLU(max_value=-1.0)(x)
+    >>> ReLU(max_value=-1.0)
     Traceback (most recent call last):
         ...
-    ValueError: max_value of a ReLU layer cannot be a negative value...
+    ValueError: ReLU: max_value is a non-negative number, got -1.0.
 
     .. versionadded:: 2.0
     """
@@ -181,9 +191,16 @@ class ReLU(Layer):
         threshold: float = 0.0,
         name: str | None = None,
     ):
-        self._max_value = max_value
-        self._negative_slope = float(negative_slope)
-        self._threshold = float(threshold)
+        # Keras refuses a negative one of them only when the model is built.
+        self._max_value = (
+            None
+            if max_value is None
+            else _checked_float("ReLU", "max_value", max_value, minimum=0)
+        )
+        self._negative_slope = _checked_float(
+            "ReLU", "negative_slope", negative_slope, minimum=0
+        )
+        self._threshold = _checked_float("ReLU", "threshold", threshold, minimum=0)
         super().__init__(
             name=name,
             max_value=self._max_value,
@@ -241,10 +258,11 @@ class LeakyReLU(Layer):
     Raises
     ------
     ValueError
-        If ``negative_slope`` is negative ("cannot be None or negative
-        value"). The layer raises when it is called.
+        If ``negative_slope`` is negative or nan ("negative_slope is a
+        non-negative number"), where the layer is configured.
     TypeError
         If the layer is called before it is configured, ``LeakyReLU(x)``.
+        If ``negative_slope`` is not a number.
 
     See Also
     --------
@@ -330,7 +348,9 @@ class LeakyReLU(Layer):
     """
 
     def __init__(self, negative_slope: float = 0.3, name: str | None = None):
-        self._negative_slope = float(negative_slope)
+        self._negative_slope = _checked_float(
+            "LeakyReLU", "negative_slope", negative_slope, minimum=0
+        )
         super().__init__(name=name, negative_slope=self._negative_slope)
 
     def build_layer(self):
@@ -404,6 +424,7 @@ class ELU(Layer):
     ------
     TypeError
         If the layer is called before it is configured, ``ELU(x)``.
+        If ``alpha`` is not a number ("alpha is a number").
 
     See Also
     --------
@@ -481,7 +502,7 @@ class ELU(Layer):
     """
 
     def __init__(self, alpha: float = 1.0, name: str | None = None):
-        self._alpha = float(alpha)
+        self._alpha = _checked_float("ELU", "alpha", alpha)
         super().__init__(name=name, alpha=self._alpha)
 
     def build_layer(self):
@@ -545,9 +566,12 @@ class PReLU(Layer):
     ValueError
         If ``x`` has a dynamic sequence and ``shared_axes`` does not share
         the slopes along it ("PReLU learns a slope for every step of the
-        dynamic sequence").
+        dynamic sequence"), or if an axis of ``shared_axes`` is not an axis
+        of ``x`` ("shared_axes is an axis of 'x'").
     TypeError
         If the layer is called before it is configured, ``PReLU(x)``.
+        If ``shared_axes`` is not an integer, a list of integers or ``None``
+        ("shared_axes is an integer, a list of integers or None").
 
     See Also
     --------
@@ -677,6 +701,20 @@ class PReLU(Layer):
     def __init__(
         self, shared_axes: int | list[int] | None = None, name: str | None = None
     ):
+        if _is_int(shared_axes):
+            shared_axes = int(shared_axes)
+        elif shared_axes is not None:
+            if not isinstance(shared_axes, (list, tuple)) or not all(
+                map(_is_int, shared_axes)
+            ):
+                _refuse(
+                    TypeError,
+                    "PReLU",
+                    "shared_axes",
+                    "an integer, a list of integers or None",
+                    shared_axes,
+                )
+            shared_axes = [int(axis) for axis in shared_axes]
         self._shared_axes = shared_axes
         super().__init__(
             name, weights={"alpha": "zeros"}, shared_axes=self._shared_axes
@@ -691,7 +729,7 @@ class PReLU(Layer):
             shared_axes = [shared_axes]
         shape = list(x.shape.tuple)
         for axis in shared_axes:
-            shape[axis - 1] = 1
+            shape[resolve_tensor_axis(axis, x, self.name, "shared_axes") - 1] = 1
         if None in shape:
             raise ValueError(
                 f"{self.name}: PReLU learns a slope for every step of the "
@@ -753,10 +791,10 @@ class Softmax(Layer):
     Raises
     ------
     ValueError
-        If ``axis`` is not an axis of ``x`` ("automatic output shape
-        inference failed").
+        If ``axis`` is not an axis of ``x`` ("axis is an axis of 'x'").
     TypeError
         If the layer is called before it is configured, ``Softmax(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -858,8 +896,13 @@ class Softmax(Layer):
     """
 
     def __init__(self, axis: int | None = None, name: str | None = None):
-        self._axis = None if axis is None else int(axis)
+        self._axis = None if axis is None else _checked_int("Softmax", "axis", axis)
         super().__init__(name=name, axis=self._axis)
+
+    def output_shape(self, *inputs):
+        if self._axis is not None:
+            resolve_tensor_axis(self._axis, inputs[0], self.name)
+        return inputs[0].shape
 
     def build_layer(self):
         axis = self._axis
@@ -1256,6 +1299,8 @@ class GELU(Layer):
     ------
     TypeError
         If the layer is called before it is configured, ``GELU(x)``.
+        If ``approximate`` is not ``True`` or ``False`` ("approximate is True
+        or False").
 
     See Also
     --------
@@ -1334,7 +1379,7 @@ class GELU(Layer):
     """
 
     def __init__(self, approximate: bool = True, name: str | None = None):
-        self._approximate = bool(approximate)
+        self._approximate = _checked_bool("GELU", "approximate", approximate)
         super().__init__(name=name, approximate=self._approximate)
 
     def build_layer(self):

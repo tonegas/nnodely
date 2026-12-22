@@ -424,11 +424,11 @@ def test_export_onnx_fixes_the_batch_it_is_given(tmp_path):
         Modely.run_onnx(tmp_path / "one.onnx", three)
     with pytest.raises(Exception, match="dimensions"):
         Modely.run_onnx(tmp_path / "three.onnx", one)
-    with pytest.raises(ValueError, match="batch_size is a positive int"):
+    with pytest.raises(ValueError, match="batch_size is a positive integer"):
         model.export_onnx(tmp_path, "wrong", batch_size=0)
-    with pytest.raises(ValueError, match="batch_size is a positive int"):
+    with pytest.raises(TypeError, match="batch_size is a positive integer"):
         model.export_onnx(tmp_path, "wrong", batch_size=1.5)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="seq is a positive int"):
+    with pytest.raises(ValueError, match="seq is a positive integer"):
         model.export_onnx(tmp_path, "wrong", seq=0)
 
 
@@ -3169,3 +3169,31 @@ def test_every_block_family_exports_to_onnx_on_this_backend(tmp_path, build, req
             rtol=1e-4,
             atol=1e-4,  # type: ignore[index]
         )
+
+
+def test_a_layer_set_with_numpy_numbers_saves_and_loads(tmp_path):
+    # A NumPy number, as np.max(data) gives, is a number like a float or an
+    # int: kept as one, it saves to JSON.
+    x = nn.Input("numpy_x", dim=1, tw=3)
+    streams = {
+        "clamp": nn.Clamp(min=np.float32(0.0), max=np.float64(0.5))(x),  # type: ignore[arg-type]
+        "relu": nn.ReLU(max_value=np.float32(0.5))(x),  # type: ignore[arg-type]
+        "triangle": nn.Triangular(radius=np.float32(0.5))(x),  # type: ignore[arg-type]
+        "select": nn.TimeSelect(idx=np.int64(-1))(x),  # type: ignore[arg-type]
+        "fir": nn.Fir(features=np.int64(2), kernel="ones", bias=False)(x),  # type: ignore[arg-type]
+        "integral": nn.IntegrateStep(dt=np.float32(0.5))(x),  # type: ignore[arg-type]
+    }
+    model = nn.Modely(
+        "numpy_numbers",
+        inputs=[x],
+        outputs=[nn.Output(f"numpy_{key}", stream) for key, stream in streams.items()],
+    ).build()
+    data = {"numpy_x": np.array([[[0.25], [0.5], [1.0]]], dtype=np.float32)}
+    before = {key: to_numpy(value) for key, value in model(data).items()}
+    np.testing.assert_allclose(before["numpy_clamp"].ravel(), [0.25, 0.5, 0.5])
+    np.testing.assert_allclose(before["numpy_fir"].ravel(), [1.75, 1.75])
+
+    model.save(tmp_path / "numpy_numbers")
+    after = nn.Modely.load(tmp_path / "numpy_numbers").build()(data)
+    for key, value in before.items():
+        np.testing.assert_allclose(to_numpy(after[key]), value)

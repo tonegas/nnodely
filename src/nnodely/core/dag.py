@@ -80,7 +80,7 @@ def _by_name_or_index(key, owner: str) -> bool:
         return False
     raise TypeError(
         f"{owner}: an item is picked by its name, a string, or by its index, "
-        f"an int (the index column of the table), not both; got {key!r}."
+        f"an integer (the index column of the table), not both; got {key!r}."
     )
 
 

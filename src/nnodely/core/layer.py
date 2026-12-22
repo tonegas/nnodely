@@ -4,8 +4,10 @@ import math
 from abc import abstractmethod
 
 import keras
+import numpy as np
 from typing import Any
 
+from nnodely.core.checks import _checked_name, _is_number, _refuse
 from nnodely.core.shape import Shape
 from nnodely.core.stream import Stream, _object_repr
 from nnodely.core.dag import _free_name, _next_name
@@ -58,6 +60,51 @@ def _refuse_non_streams(layer, inputs) -> None:
 def _without_ones(shape):
     """``shape`` without its axes of size 1."""
     return tuple(axis for axis in shape if axis != 1)
+
+
+def _is_values(setting) -> bool:
+    """Whether the setting of a weight gives the values it starts from."""
+    return _is_number(setting) or isinstance(setting, (list, tuple, np.ndarray))
+
+
+#: What the setting of a weight is, as a refusal says it.
+_WEIGHT_KINDS = (
+    "a Parameter, a Constant, its starting values, an initializer name or a "
+    "keras.initializers.Initializer"
+)
+
+
+def _check_weight(owner: str, label: str, setting) -> None:
+    """Refuse a setting of the weight ``label`` of no kind _obtain_weights
+    takes, where the layer is configured: Keras would take a stream, a dict or
+    a function for an initializer, and fail only at the build."""
+    from nnodely.layers.parameter import _Value
+
+    if isinstance(setting, (bool, _Value, keras.initializers.Initializer)):
+        return
+    hint = ""
+    if isinstance(setting, str):
+        try:
+            keras.initializers.get(setting)
+            return
+        except ValueError:
+            hint = f"Keras knows no initializer {setting!r}."
+    elif _is_values(setting):
+        try:
+            np.asarray(setting, dtype=np.float32)
+            return
+        except (TypeError, ValueError):
+            hint = "Values are numbers, as a number, a list or an array."
+    elif isinstance(setting, Stream):
+        hint = (
+            f"A {label} is a value the layer holds, not a stream read from data "
+            "or computed from others: write the operation with the streams "
+            "themselves, or give a Parameter."
+        )
+    elif inspect.isclass(setting):
+        hint = f"Give an instance, {setting.__name__}()."
+    error = ValueError if isinstance(setting, str) else TypeError
+    _refuse(error, owner, label, _WEIGHT_KINDS, setting, hint)
 
 
 def _are_streams(value) -> bool:
@@ -142,16 +189,23 @@ class Layer(Stream, metaclass=_LayerType):
     # add_weight: Parameters, which follow its one input among its
     # predecessors, in the order of these labels, as its Keras layer reads
     # them, [x, *weights]. The constructor sets each with ``weights``: a
-    # Parameter, used as it is; an initializer, by name or object, from which
-    # the layer makes a Parameter of the shape its input asks for, the first
-    # time it is called, shared by every later call; True for the default
-    # initializer of _weight_defaults; False for none. A layer with weights
-    # gives their shapes for an input with _weight_shapes, and may give the
-    # shapes their initializers draw with _draw_shapes.
+    # Parameter or a Constant, used as it is; values, from which the layer
+    # makes a Parameter starting from them; an initializer, by name or object,
+    # from which the layer makes a Parameter of the shape its input asks for.
+    # Either is made the first time the layer is called, and shared by every
+    # later call. True takes the default initializer of _weight_defaults;
+    # False, none. A layer with weights gives their shapes for an input with
+    # _weight_shapes, and may give the shapes their initializers draw with
+    # _draw_shapes.
     _weight_labels: tuple[str, ...] = ()
     _weight_defaults: dict[str, Any] = {}
 
     def __init__(self, name=None, tw=None, dim=None, seq=None, weights=None, **kwargs):
+        owner = type(self).__name__
+        if name is not None:
+            _checked_name(owner, name)
+        for label, setting in (weights or {}).items():
+            _check_weight(owner, label, setting)
         self._properties = dict(kwargs)
         self._weight_settings = dict(weights or {})
         # The Parameters holding the weights, made or taken on the first call.
@@ -477,10 +531,11 @@ class Layer(Stream, metaclass=_LayerType):
         The shape of a weight depends on the input: ``Fir(features=2)``
         cannot make its kernel until it is called on ``x``, whose window
         sets its length. So they are made on the first call, from what the
-        constructor was given for each label: a Parameter, used as it is;
-        an initializer, or ``True`` for the default one, for a new Parameter
-        ``<layer>_<label>``; ``False`` for none."""
-        from nnodely.layers.parameter import Parameter
+        constructor was given for each label: a Parameter or a Constant, used
+        as it is; values, for a new Parameter ``<layer>_<label>`` starting
+        from them; an initializer, or ``True`` for the default one, for a new
+        Parameter ``<layer>_<label>`` it draws; ``False`` for none."""
+        from nnodely.layers.parameter import Parameter, _Value
 
         shapes = dict(zip(self._weight_labels, self._weight_shapes(x)))
         if self._weight_params is None:
@@ -492,7 +547,9 @@ class Layer(Stream, metaclass=_LayerType):
                 setting = self._weight_settings[label]
                 if setting is False:
                     continue
-                if not isinstance(setting, Parameter):
+                if _is_values(setting):
+                    setting = Parameter(f"{self.name}_{label}", value=setting)
+                elif not isinstance(setting, _Value):
                     if setting is True:
                         setting = self._weight_defaults[label]
                     shape, draw = shapes[label], draws[label]
@@ -521,9 +578,9 @@ class Layer(Stream, metaclass=_LayerType):
     @property
     def weights(self) -> dict:
         """The Parameters holding its weights, by label, such as
-        ``{"kernel": ..., "bias": ...}``: empty before its first call and for
-        a layer without weights. The same on the layer and on every stream a
-        call of it returns."""
+        ``{"kernel": ..., "bias": ...}``, or the Constant of a fixed one:
+        empty before its first call and for a layer without weights. The same
+        on the layer and on every stream a call of it returns."""
         return dict(self._source._weight_params or {})
 
 

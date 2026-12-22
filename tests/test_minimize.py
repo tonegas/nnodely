@@ -1217,7 +1217,7 @@ def test_setting_a_listed_minimizer_changes_it_in_the_model():
     assert total() == pytest.approx(0.5 * 0.3**2)
 
     # Checked as minimize() checks them.
-    with pytest.raises(ValueError, match="not negative"):
+    with pytest.raises(ValueError, match="gain is a finite non-negative number"):
         rows[0].gain = -1.0
     with pytest.raises(TypeError, match="minimize"):
         rows[0].source = "set_z"  # type: ignore[misc]
@@ -1287,8 +1287,13 @@ def test_loop_rolls_out_the_model_it_is_called_on():
     body = hidden.loop().models[0]
     assert body is not hidden and body.name == "ml_hidden"
     assert sorted(node.name for node in body._inputs) == ["ml_self_h", "ml_self_u"]
-    for seq in (0, -1, 2.0, True):
-        with pytest.raises(ValueError, match=r"the seq of loop\(\) is a positive int"):
+    for seq, error in (
+        (0, ValueError),
+        (-1, ValueError),
+        (2.0, TypeError),
+        (True, TypeError),
+    ):
+        with pytest.raises(error, match=r"the seq of loop\(\) is a positive integer"):
             step.loop(seq=seq)  # type: ignore
 
 

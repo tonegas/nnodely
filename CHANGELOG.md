@@ -29,6 +29,10 @@ All notable changes to nnodely are recorded here. The format follows
 - **`Parameter.assign(value)`** and `Constant.assign(value)` set the value of
   a built model, checked against the constraint. With `TRANSFORM` they set
   the `z` of the value.
+- **`kernel=` and `bias=` of `Fir` and `Linear` take a `Constant`**, a
+  fixed weight that `model.parameters` does not list, **or the values the
+  weight starts from**, a number, a list or an array, made into the
+  Parameter `<layer>_kernel` or `<layer>_bias`, which trains.
 
 ### Changed
 
@@ -83,6 +87,23 @@ All notable changes to nnodely are recorded here. The format follows
   2.0**: a Parameter or a Constant now writes its shape, sequence, window and
   dim, where it wrote the sizes of its value alone. Export the model again:
   `Modely.load` reads what 2.0 saved, and `export_keras` writes the new file.
+- **Every setting of a layer is checked where the layer is configured**,
+  and a refusal reads `<Layer>: <setting> is <what it must be>, got
+  <value>.`; the checks of `train()`, `loop()`, `export_onnx()`,
+  `DataLoader`, `set_seed()`, the gain of a minimizer and the axis of a
+  constraint read alike. A setting of the wrong type raises `TypeError`,
+  where some raised `ValueError`; a value out of range raises `ValueError`.
+  Code that relied on a conversion now raises:
+  - an integer setting (`features`, `idx`, `axis`, `start`, `end`, `tw`,
+    `substeps`, `poly_order`, `epochs`, `batch_size`, `seed`, ...) takes an
+    `int` or a NumPy integer, never a float, even `2.0`, nor a bool;
+  - a flag (`keep_dim`, `keep_tw`, `shared_kernel`, `center`, `scale`,
+    `normalize`, `vectorized`, `approximate`) takes `True` or `False` only;
+  - a number setting takes a Python or NumPy number, never nan;
+  - `kernel=` and `bias=` take no dict of a Keras configuration: give a
+    Parameter;
+  - the `name` of a layer, an Input, a Parameter or a Constant is a
+    non-empty string without `/`.
 - **The save format is version 21.** It reads versions 18, 19, 20 and 21.
 
 ### Removed
@@ -102,6 +123,26 @@ All notable changes to nnodely are recorded here. The format follows
 - **`EquationLearner`** with a lambda among its functions trains on
   TensorFlow: the label of the lambda named its layers with `<lambda>`, which
   a TensorFlow graph refuses. They are now named with `lambda`.
+- **`Fir` and `Linear` accepted any `kernel=` or `bias=`** and failed only
+  at the build, with an error of Keras: a stream, a class, a function or
+  `None`. They raise `TypeError` where the layer is configured, an unknown
+  initializer name `ValueError`. `Linear(kernel=False)` took the bias for the
+  kernel; `kernel=False` raises in both layers, since only the bias can be
+  left out.
+- **Settings read as another value**: `Fir(features=2.5)` made 2 channels,
+  `Select(keep_dim="false")` kept the axis, `BatchNorm(axis=5)` normalized
+  another axis, and `PReLU(shared_axes=-1)` shared the slopes along the
+  wrong axis. A negative `momentum` or `epsilon` of `BatchNorm`, and nan
+  for a number, were taken.
+- **Settings that failed late**: a NumPy number given to `Clamp`, `ReLU`,
+  `Triangular` and the other number settings failed at `save()`; a name
+  with `/` failed at the build; a negative setting of `ReLU` or `LeakyReLU`
+  failed at the call. Each is checked where it is given, and a NumPy number
+  is kept as a Python one, so the model saves.
+- **Errors that named neither the layer nor the setting**: `Softmax(axis=5)`
+  asked to implement `output_shape()`, `PReLU(shared_axes=5)` raised an
+  `IndexError`, `EquationLearner(linear_in=Sigmoid())` an `AttributeError`,
+  and a `LocalModel` factory returning no layer failed when called.
 
 ## [2.0.0]
 

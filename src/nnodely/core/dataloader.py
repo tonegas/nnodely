@@ -17,6 +17,7 @@ from typing import (
 import numpy as np
 import pandas as pd
 
+from nnodely.core.checks import _checked_bool, _checked_int
 from nnodely.core.shape import OUTER_AXIS, slice_axis
 from nnodely.core.stream import _object_repr
 from nnodely.layers.input import Input, _seq_cell, _tw_cell
@@ -180,7 +181,8 @@ class DataLoader:
     TypeError
         If ``source`` holds something else than dicts, DataFrames or paths
         ("Unsupported source"), if ``windowed=True`` is given a DataFrame,
-        or if ``windowed`` is not a bool.
+        if ``windowed`` is not ``True`` or ``False``, or if ``step`` is not
+        an integer.
     FileNotFoundError
         If the path does not exist, or no file of the folder matches
         ``csv_glob``.
@@ -442,15 +444,13 @@ class DataLoader:
         on_short: OnShort | str = OnShort.ERROR,
         windowed: bool = False,
     ):
-        if step < 1:
-            raise ValueError(f"step must be a positive integer, got {step}.")
+        _checked_int("", "step", step, minimum=1)
         if seq_length == "full" and step > 1:
             raise ValueError(
                 "step has no meaning with seq_length='full': the sequence already "
                 "spans the whole simulation, so there is a single starting point."
             )
-        if not isinstance(windowed, bool):
-            raise TypeError(f"windowed is True or False, got {windowed!r}.")
+        _checked_bool("", "windowed", windowed)
         if windowed and seq_length is not None:
             raise ValueError(
                 "seq_length has no meaning with windowed=True: windowed data "
@@ -648,11 +648,12 @@ class DataLoader:
         Raises
         ------
         ValueError
-            If ``n`` is not a positive int, if the simulation has fewer than
+            If ``n`` is below 1, if the simulation has fewer than
             ``start + n`` samples ("are not available"), or if no simulation
             has that label ("No simulation named").
         TypeError
-            If ``start`` or ``simulation`` has another type.
+            If ``n`` or ``start`` is not an integer ("n is a positive
+            integer"), or ``simulation`` has another type.
         IndexError
             If the index of the simulation is out of range.
 
@@ -676,18 +677,16 @@ class DataLoader:
         array([11.5, 12.5], dtype=float32)
         """
         label, offset, count = self._simulation(simulation)
-        if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1:
-            raise ValueError(f"n must be a positive integer, got {n!r}.")
-        if isinstance(start, bool) or not isinstance(start, (int, np.integer)):
-            raise TypeError(f"start must be an integer, got {type(start).__name__}.")
+        n = _checked_int("", "n", n, minimum=1)
+        start = _checked_int("", "start", start)
         if start < 0 or start + n > count:
             raise ValueError(
                 f"'{label}' has {count} samples, so {n} consecutive samples "
                 f"starting at {start} are not available."
             )
-        first = offset + int(start)
+        first = offset + start
         return {
-            name: np.array(values[first : first + int(n)])
+            name: np.array(values[first : first + n])
             for name, values in self._dataset.items()
         }
 

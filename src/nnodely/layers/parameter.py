@@ -165,7 +165,7 @@ def _declared_shape(owner: str, dim, tw, seq) -> Shape:
     sequence = () if seq is None else _positive_sizes(seq)
     if sequence is None:
         raise ValueError(
-            f"{owner}: seq is the length of each sequence axis, an int or a "
+            f"{owner}: seq is the length of each sequence axis, an integer or a "
             f"tuple of them, outermost first, each at least 1: a value holds "
             f"every step of its sequence, so none is dynamic; got {seq!r}."
         )
@@ -178,7 +178,7 @@ def _declared_shape(owner: str, dim, tw, seq) -> Shape:
         window = _positive_sizes(tw) if isinstance(tw, Integral) else None
         if window is None:
             raise ValueError(
-                f"{owner}: tw is the length of the window, an int of at least "
+                f"{owner}: tw is the length of the window, an integer of at least "
                 f"1, or None for no window; got {tw!r}."
             )
         tw = window[0]

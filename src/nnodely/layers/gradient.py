@@ -3,6 +3,7 @@ from __future__ import annotations
 import keras
 
 from nnodely.core.dag import _source_input_tensors
+from nnodely.core.checks import _checked_int, _is_number, _refuse
 from nnodely.core.layer import Layer
 from nnodely.core.stream import Stream
 from nnodely.layers.input import Input
@@ -211,11 +212,12 @@ class Gradient(Layer):
     Raises
     ------
     ValueError
-        If ``order`` is not 1 or 2 ("Gradient supports order in [1, 2]"),
+        If ``order`` is not 1 or 2 ("order is an integer in [1, 2]"),
         or, when the model is built, if ``y`` does not depend on ``wrt``
         ("does not depend on input").
     TypeError
-        If ``wrt`` is not an Input ("wrt must be the Input to differentiate
+        If ``order`` is not an integer ("order is an integer in [1, 2]"). If
+        ``wrt`` is not an Input ("wrt is the Input to differentiate
         against"). A number points to :class:`DerivativeStep`.
 
     See Also
@@ -324,7 +326,7 @@ class Gradient(Layer):
     >>> Gradient(wrt=0.01)
     Traceback (most recent call last):
         ...
-    TypeError: Gradient: wrt must be the Input to differentiate against, got float. For a derivative over time, use DerivativeStep(dt=...) or Derivative(dt=...).
+    TypeError: Gradient: wrt is the Input to differentiate against, got 0.01. For a derivative over time, use DerivativeStep(dt=...) or Derivative(dt=...).
 
     The stream must depend on ``wrt``. The error comes when the model is
     built:
@@ -339,21 +341,24 @@ class Gradient(Layer):
     """
 
     def __init__(self, order: int = 1, *, wrt: Input, name: str | None = None):
-        if order not in _SUPPORTED_ORDERS:
-            raise ValueError(
-                f"Gradient supports order in {list(_SUPPORTED_ORDERS)}, got {order}."
-            )
-        self._order = int(order)
+        orders = f"an integer in {list(_SUPPORTED_ORDERS)}"
+        self._order = _checked_int("Gradient", "order", order, what=orders)
+        if self._order not in _SUPPORTED_ORDERS:
+            _refuse(ValueError, "Gradient", "order", orders, order)
         if not isinstance(wrt, Input):
             hint = (
-                " For a derivative over time, use DerivativeStep(dt=...) or "
+                "For a derivative over time, use DerivativeStep(dt=...) or "
                 "Derivative(dt=...)."
-                if isinstance(wrt, (int, float)) and not isinstance(wrt, bool)
+                if _is_number(wrt)
                 else ""
             )
-            raise TypeError(
-                "Gradient: wrt must be the Input to differentiate against, "
-                f"got {type(wrt).__name__}.{hint}"
+            _refuse(
+                TypeError,
+                "Gradient",
+                "wrt",
+                "the Input to differentiate against",
+                wrt,
+                hint,
             )
         self._wrt = wrt
         super().__init__(name=name, order=self._order, wrt=self._wrt)

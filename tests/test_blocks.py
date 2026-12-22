@@ -742,11 +742,11 @@ def test_membership_functions_keep_the_shape_of_any_stream():
 
 
 def test_membership_functions_reject_widths_they_cannot_have():
-    with pytest.raises(ValueError, match="must not be negative"):
+    with pytest.raises(ValueError, match="radius is a non-negative number"):
         Triangular(radius=-1.0)
     with pytest.raises(ValueError, match="number or a \\(left, right\\) pair"):
         Rectangular(radius=(1.0, 2.0, 3.0))  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="must be positive"):
+    with pytest.raises(ValueError, match="sigma is a positive number"):
         Gaussian(sigma=0.0)
 
 
@@ -1972,11 +1972,11 @@ def test_equation_learner_rejects_invalid_configuration():
     with pytest.raises(TypeError, match="must be callable"):
         EquationLearner([3.0])
 
-    with pytest.raises(ValueError, match="zero or positive"):
+    with pytest.raises(ValueError, match="a non-negative number"):
         EquationLearner(["sin"], threshold=-0.1)
 
     learner = EquationLearner(["sin"])
-    with pytest.raises(ValueError, match="zero or positive"):
+    with pytest.raises(ValueError, match="a non-negative number"):
         learner.threshold = -1.0
     assert learner.threshold is None
 
@@ -3206,7 +3206,7 @@ def test_derivative_rejects_what_it_cannot_differentiate():
         Derivative(dt=0.1)(Input("dno_window"))
     with pytest.raises(ValueError, match="one sample per step"):
         Derivative(dt=0.1)(Input("dwindowed", tw=3))
-    with pytest.raises(TypeError, match="init must be a Stream"):
+    with pytest.raises(TypeError, match="init is a stream, a number or None"):
         Derivative(dt=0.1, init="zero")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="poly_order"):
         Derivative(dt=0.1, poly_order=0)

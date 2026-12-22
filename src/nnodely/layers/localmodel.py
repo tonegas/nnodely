@@ -7,6 +7,7 @@ from typing import Any, TypeGuard
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_bool, _checked_name, _refuse
 from nnodely.core.dag import _undeclared_inputs, _next_name
 from nnodely.core.layer import Identity, Layer, _refuse_uncalled
 from nnodely.core.modely import Modely
@@ -312,8 +313,10 @@ class LocalModel:
     TypeError
         If a function is a class ("pass a layer instance, shared by every
         cell, or a factory"), or is not callable ("must be a layer or a
-        callable"). If the inputs or the activations are not streams ("must be
-        Streams").
+        callable"). If ``vectorized`` is not ``True`` or ``False``. If the
+        inputs or the activations are not streams ("must be Streams"). If a
+        factory returns what is neither a layer nor a callable ("what the input
+        factory returns for the cell (0,) is a layer or a callable").
     ValueError
         If an activation has a sequence or more than one dim axis ("must have
         no sequence, dim (cells,)"). Without an input function, if there is
@@ -514,8 +517,12 @@ class LocalModel:
                 )
         self._input_function = input_function
         self._output_function = output_function
-        self._vectorized = bool(vectorized)
-        self.name = _next_name("LocalModel") if name is None else name
+        self._vectorized = _checked_bool("LocalModel", "vectorized", vectorized)
+        self.name = (
+            _next_name("LocalModel")
+            if name is None
+            else _checked_name("LocalModel", name)
+        )
         # The layers made for the cells, kept so every call of this LocalModel
         # applies the same ones, and so shares their weights.
         self._cells: dict[tuple[str, int], Callable] = {}
@@ -672,5 +679,14 @@ class LocalModel:
                 # )
                 self._cells[(role, i)] = function
             else:
-                self._cells[(role, i)] = function(index)
+                cell = function(index)
+                if not callable(cell):
+                    _refuse(
+                        TypeError,
+                        self.name,
+                        f"what the {role}put factory returns for the cell {index}",
+                        "a layer or a callable",
+                        cell,
+                    )
+                self._cells[(role, i)] = cell
         return self._cells[(role, i)]

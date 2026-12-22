@@ -1,20 +1,37 @@
 from nnodely import (
     BatchNorm,
+    Clamp,
+    Cross,
     DataLoader,
+    Derivative,
+    EquationLearner,
+    Fuzzify,
+    Gaussian,
+    Gradient,
+    IntegrateStep,
     Linear,
+    LocalModel,
     Constant,
     Concatenate,
     Input,
     Interpolation,
     Modely,
+    Norm,
     Output,
     Parameter,
     Range,
+    Rectangular,
     Select,
     SeqConcatenate,
+    SeqRange,
+    SeqReverse,
+    SeqSelect,
+    SeqStack,
+    Sum,
     TimeConcatenate,
     TimeRange,
     TimeSelect,
+    Triangular,
 )
 from nnodely.layers.trigonometric import Sin, Cos, Tan, Asin, Acos, Atan, Atan2
 from nnodely.layers.fir import Fir
@@ -1727,3 +1744,415 @@ def test_an_operation_of_one_stream_is_resolved_once_by_its_name():
     pi = np.full((1, 1), np.pi)
     degrees = np.asarray(keras.ops.convert_to_numpy(UnaryOpImpl("rad2deg")(pi)))
     np.testing.assert_allclose(degrees, [[180.0]], rtol=1e-6)
+
+
+def test_a_weight_given_as_values_starts_from_them_and_trains():
+    x = Input("values_x", dim=1, tw=3)
+    v = Input("values_v", dim=2)
+    fir = Fir(kernel=[0.1, 0.2, 0.3], bias=0.5, name="values_fir")(x)
+    linear = Linear(
+        features=2,
+        kernel=np.array([[1.0, 0.0], [0.0, 1.0]]),
+        bias=[1.0, 2.0],
+        name="values_linear",
+    )(v)
+    model = Modely(
+        "values",
+        inputs=[x, v],
+        outputs=[Output("values_fir_out", fir), Output("values_linear_out", linear)],
+    ).build()
+
+    result = model(
+        {
+            "values_x": np.array([[[1.0], [2.0], [3.0]]]),
+            "values_v": np.array([[3.0, 4.0]]),
+        }
+    )
+    # 0.1 + 0.4 + 0.9 + 0.5; the identity of [3, 4], plus [1, 2].
+    np.testing.assert_allclose(
+        to_numpy(result["values_fir_out"]).ravel(), [1.9], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        to_numpy(result["values_linear_out"]).ravel(), [4.0, 6.0], rtol=1e-6
+    )
+    # Named as the weights the layer draws, and trained as they are.
+    assert sorted(p.name for p in model.parameters) == [
+        "values_fir_bias",
+        "values_fir_kernel",
+        "values_linear_bias",
+        "values_linear_kernel",
+    ]
+    assert all(p.trainable for p in model.parameters)
+
+
+def test_a_weight_given_as_values_has_the_shape_of_the_weight():
+    x = Input("values_shape_x", dim=1, tw=3)
+    with pytest.raises(
+        ValueError, match=r"values_shape: kernel must have the shape \(3, 2\)"
+    ):
+        Fir(features=2, kernel=[0.1, 0.2, 0.3], name="values_shape")(x)
+
+
+def test_a_constant_weight_is_fixed_and_is_no_parameter(tmp_path):
+    x = Input("fixed_x", dim=1, tw=3)
+    k = Constant("fixed_k", value=[[1.0], [2.0], [3.0]])
+    b = Constant("fixed_b", value=[10.0])
+    fir = Fir(kernel=k, bias=False, name="fixed_fir")
+    linear = Linear(
+        kernel=Constant("fixed_w", value=[[2.0]]), bias=b, name="fixed_linear"
+    )
+    y = fir(x)
+    z = linear(Input("fixed_v", dim=1))
+    model = Modely(
+        "fixed",
+        inputs=[x, z._preds[0]],
+        outputs=[Output("fixed_y", y), Output("fixed_z", z)],
+    ).build()
+    data = {"fixed_x": np.array([[[1.0], [1.0], [2.0]]]), "fixed_v": np.array([[3.0]])}
+
+    def results(m):
+        out = m(data)
+        return to_numpy(out["fixed_y"]).ravel(), to_numpy(out["fixed_z"]).ravel()
+
+    # 1 + 2 + 6; 2 * 3 + 10.
+    np.testing.assert_allclose(np.concatenate(results(model)), [9.0, 16.0])
+    assert fir.weights["kernel"] is k and linear.weights["bias"] is b
+    assert len(model.parameters) == 0
+    model.save(tmp_path / "fixed")
+    loaded = Modely.load(tmp_path / "fixed").build()
+    np.testing.assert_allclose(np.concatenate(results(loaded)), [9.0, 16.0])
+
+
+@pytest.mark.parametrize("layer", [Fir, Linear])
+@pytest.mark.parametrize("label", ["kernel", "bias"])
+@pytest.mark.parametrize(
+    "setting, error, message",
+    [
+        (
+            lambda: Sigmoid(name="weight_sigmoid")(Parameter("weight_z", dim=1, tw=3)),
+            TypeError,
+            r"got the Sigmoid 'weight_sigmoid'\. .*give a Parameter",
+        ),
+        (
+            lambda: Input("weight_i", dim=1, tw=3),
+            TypeError,
+            "got the Input 'weight_i'",
+        ),
+        (lambda: "foo", ValueError, r"got 'foo'\. Keras knows no initializer 'foo'"),
+        (lambda: {"class_name": "Zeros", "config": {}}, TypeError, "got a dict"),
+        (
+            lambda: keras.initializers.Zeros,
+            TypeError,
+            r"got the class Zeros\. Give an instance",
+        ),
+        (
+            lambda: lambda shape, dtype=None: keras.ops.zeros(shape),
+            TypeError,
+            "got a function",
+        ),
+        (lambda: None, TypeError, "got None"),
+        (lambda: [0.1, "a"], TypeError, r"got \[0\.1, 'a'\]\. Values are numbers"),
+    ],
+)
+def test_a_weight_setting_of_no_kind_the_layer_takes_is_refused_at_construction(
+    layer, label, setting, error, message
+):
+    with pytest.raises(
+        error, match=rf"{layer.__name__}: {label} is a Parameter, .*{message}"
+    ):
+        layer(**{label: setting()})
+
+
+@pytest.mark.parametrize("layer", [Fir, Linear])
+def test_only_the_bias_of_a_layer_can_be_left_out(layer):
+    with pytest.raises(
+        ValueError,
+        match=rf"{layer.__name__}: kernel is .*, got False\. Only bias can be left out",
+    ):
+        layer(kernel=False)
+    assert "bias" not in layer(bias=False)(Input("left_out_x", tw=1)).weights
+
+
+@pytest.mark.parametrize(
+    "make, error, message",
+    [
+        (lambda: Select(idx=1.5), TypeError, r"Select: idx is an integer, got 1\.5\."),  # type: ignore[arg-type]
+        (
+            lambda: Select(idx=0, axis=True),
+            TypeError,
+            "Select: axis is an integer, got True",
+        ),
+        (
+            lambda: Select(idx=0, keep_dim="false"),  # type: ignore[arg-type]
+            TypeError,
+            "Select: keep_dim is True or False, got 'false'",
+        ),
+        (
+            lambda: TimeSelect(idx="a"),  # type: ignore[arg-type]
+            TypeError,
+            "TimeSelect: idx is an integer, got 'a'",
+        ),
+        (
+            lambda: TimeSelect(idx=0, keep_tw=None),  # type: ignore[arg-type]
+            TypeError,
+            "TimeSelect: keep_tw is True or False",
+        ),
+        (
+            lambda: TimeRange(start=0.5, end=2),  # type: ignore[arg-type]
+            TypeError,
+            "TimeRange: start is an integer",
+        ),
+        (
+            lambda: Range(start=0, end=2.0),  # type: ignore[arg-type]
+            TypeError,
+            r"Range: end is an integer, got 2\.0",
+        ),
+        (
+            lambda: Concatenate(axis=None),  # type: ignore[arg-type]
+            TypeError,
+            "Concatenate: axis is an integer, got None",
+        ),
+        (
+            lambda: SeqSelect(idx=0, axis=1.5),  # type: ignore[arg-type]
+            TypeError,
+            "SeqSelect: axis is an integer",
+        ),
+        (
+            lambda: SeqRange(start=None, end=2, axis="a"),  # type: ignore[arg-type]
+            TypeError,
+            "SeqRange: axis is an integer",
+        ),
+        (
+            lambda: SeqConcatenate(axis=1.5),  # type: ignore[arg-type]
+            TypeError,
+            "SeqConcatenate: axis is an integer",
+        ),
+        (lambda: SeqStack(axis=1.5), TypeError, "SeqStack: axis is an integer"),  # type: ignore[arg-type]
+        (lambda: SeqReverse(axis=True), TypeError, "SeqReverse: axis is an integer"),
+        (lambda: Sum(axis="a"), TypeError, "Sum: axis is an integer"),  # type: ignore[arg-type]
+        (lambda: Norm(axis=1.5), TypeError, "Norm: axis is an integer"),  # type: ignore[arg-type]
+        (lambda: Cross(axis=1.5), TypeError, "Cross: axis is an integer"),  # type: ignore[arg-type]
+        (lambda: Clamp(min="a"), TypeError, "Clamp: min is a number, got 'a'"),  # type: ignore[arg-type]
+        (
+            lambda: Clamp(max=float("nan")),
+            ValueError,
+            "Clamp: max is a number, got nan",
+        ),
+        (
+            lambda: ReLU(max_value=-1.0),
+            ValueError,
+            "ReLU: max_value is a non-negative number, got -1.0",
+        ),
+        (
+            lambda: ReLU(negative_slope=-1.0),
+            ValueError,
+            "ReLU: negative_slope is a non-negative number",
+        ),
+        (
+            lambda: ReLU(threshold=None),  # type: ignore[arg-type]
+            TypeError,
+            "ReLU: threshold is a non-negative number, got None",
+        ),
+        (
+            lambda: LeakyReLU(negative_slope=-0.1),
+            ValueError,
+            "LeakyReLU: negative_slope is a non-negative number",
+        ),
+        (lambda: ELU(alpha="a"), TypeError, "ELU: alpha is a number, got 'a'"),  # type: ignore[arg-type]
+        (
+            lambda: GELU(approximate="false"),  # type: ignore[arg-type]
+            TypeError,
+            "GELU: approximate is True or False",
+        ),
+        (lambda: Softmax(axis=1.5), TypeError, "Softmax: axis is an integer"),  # type: ignore[arg-type]
+        (
+            lambda: PReLU(shared_axes=1.5),  # type: ignore[arg-type]
+            TypeError,
+            "PReLU: shared_axes is an integer, a list of integers or None",
+        ),
+        (
+            lambda: PReLU(shared_axes=[1, "a"]),  # type: ignore[arg-type]
+            TypeError,
+            "PReLU: shared_axes is an integer, a list of integers",
+        ),
+        (
+            lambda: PReLU(shared_axes=True),
+            TypeError,
+            "PReLU: shared_axes is an integer, a list of integers",
+        ),
+        (lambda: BatchNorm(axis=1.5), TypeError, "BatchNorm: axis is an integer"),  # type: ignore[arg-type]
+        (
+            lambda: BatchNorm(epsilon=-1.0),
+            ValueError,
+            "BatchNorm: epsilon is a non-negative number, .*, got -1.0",
+        ),
+        (
+            lambda: BatchNorm(momentum=2.0),
+            ValueError,
+            "BatchNorm: momentum is a number from 0 to 1",
+        ),
+        (
+            lambda: BatchNorm(center="false"),  # type: ignore[arg-type]
+            TypeError,
+            "BatchNorm: center is True or False",
+        ),
+        (
+            lambda: Fir(features=2.5),  # type: ignore[arg-type]
+            TypeError,
+            r"Fir: features is a positive integer, got 2\.5",
+        ),
+        (
+            lambda: Fir(features=0),
+            ValueError,
+            "Fir: features is a positive integer, got 0",
+        ),
+        (
+            lambda: Fir(shared_kernel="false"),  # type: ignore[arg-type]
+            TypeError,
+            "Fir: shared_kernel is True or False",
+        ),
+        (
+            lambda: Linear(features=True),
+            TypeError,
+            "Linear: features is a positive integer, got True",
+        ),
+        (lambda: Linear(axis=1.5), TypeError, "Linear: axis is an integer"),  # type: ignore[arg-type]
+        (
+            lambda: Linear(axis=0, shared_kernel="false"),  # type: ignore[arg-type]
+            TypeError,
+            "Linear: shared_kernel is True or False",
+        ),
+        (
+            lambda: Gradient(order=True, wrt=Input("order_w")),
+            TypeError,
+            "Gradient: order is an integer",
+        ),
+        (
+            lambda: Derivative(dt=float("nan")),
+            ValueError,
+            "Derivative: dt is a positive number, got nan",
+        ),
+        (
+            lambda: IntegrateStep(dt=float("nan")),
+            ValueError,
+            "IntegrateStep: dt is a positive number, got nan",
+        ),
+        (
+            lambda: Triangular(radius="a"),  # type: ignore[arg-type]
+            ValueError,
+            r"Triangular: radius is a number or a \(left, right\) pair, got 'a'",
+        ),
+        (
+            lambda: Triangular(radius=None),  # type: ignore[arg-type]
+            ValueError,
+            r"Triangular: radius is a number or a \(left, right\) pair",
+        ),
+        (
+            lambda: Rectangular(radius=float("nan")),
+            ValueError,
+            "Rectangular: radius is a non-negative number, got nan",
+        ),
+        (
+            lambda: Gaussian(sigma=float("nan")),
+            ValueError,
+            "Gaussian: sigma is a positive number, got nan",
+        ),
+        (
+            lambda: Fuzzify(5, function="triangular"),  # type: ignore[arg-type]
+            TypeError,
+            r"Fuzzify\d*: centers is a stream, or a list of numbers and scalar streams, got 5",
+        ),
+        (
+            lambda: Fuzzify([0.0, "a"], function="triangular"),  # type: ignore[arg-type]
+            TypeError,
+            r"Fuzzify\d*: center 1 is a number",
+        ),
+        (
+            lambda: Fuzzify([0.0, 1.0], function="triangular", normalize="false"),  # type: ignore[arg-type]
+            TypeError,
+            r"Fuzzify\d*: normalize is True or False",
+        ),
+        (
+            lambda: Interpolation(x_points=[0.0, "a", 2.0], y_points=[0.0, 1.0, 2.0]),  # type: ignore[arg-type]
+            TypeError,
+            "Interpolation: x_points is a list of numbers",
+        ),
+        (
+            lambda: LocalModel(vectorized="false"),  # type: ignore[arg-type]
+            TypeError,
+            "LocalModel: vectorized is True or False",
+        ),
+        (
+            lambda: EquationLearner(["sin"], linear_in=Sigmoid()),  # type: ignore[arg-type]
+            TypeError,
+            "EquationLearner: linear_in is a Linear",
+        ),
+        (
+            lambda: EquationLearner(["sin"], linear_out="a"),  # type: ignore[arg-type]
+            TypeError,
+            "EquationLearner: linear_out is a Linear",
+        ),
+        (
+            lambda: EquationLearner(["sin"], threshold="a"),  # type: ignore[arg-type]
+            TypeError,
+            "EquationLearner: threshold is a non-negative number, or None",
+        ),
+    ],
+)
+def test_a_wrong_setting_is_refused_at_construction_naming_the_layer_and_the_argument(
+    make, error, message
+):
+    with pytest.raises(error, match=message):
+        make()
+
+
+@pytest.mark.parametrize(
+    "make, message",
+    [
+        (
+            lambda: BatchNorm(axis=5, name="axis_bn"),
+            r"axis_bn: axis is an axis of 'axis_x', .*, got 5\.",
+        ),
+        (
+            lambda: BatchNorm(axis=0, name="axis_bn"),
+            r"axis_bn: axis is an axis of 'axis_x', .*, got 0\.",
+        ),
+        (
+            lambda: Softmax(axis=5, name="axis_softmax"),
+            r"axis_softmax: axis is an axis of 'axis_x', .*, got 5\.",
+        ),
+        (
+            lambda: Softmax(axis=-4, name="axis_softmax"),
+            r"axis_softmax: axis is an axis of 'axis_x', .*, got -4\.",
+        ),
+        (
+            lambda: PReLU(shared_axes=5, name="axis_prelu"),
+            r"axis_prelu: shared_axes is an axis of 'axis_x', .*, got 5\.",
+        ),
+        (
+            lambda: PReLU(shared_axes=[1, 0], name="axis_prelu"),
+            r"axis_prelu: shared_axes is an axis of 'axis_x', .*, got 0\.",
+        ),
+    ],
+)
+def test_a_tensor_axis_the_stream_does_not_have_is_refused_at_the_call(make, message):
+    x = Input("axis_x", dim=3, tw=4)
+    with pytest.raises(ValueError, match=message):
+        make()(x)
+
+
+def test_prelu_counts_a_negative_shared_axis_from_the_last():
+    # x is (batch, 3, 2): -1 is the features, shared, so one slope per sample.
+    layer = PReLU(shared_axes=-1)
+    layer(Input("negative_axis_x", dim=2, tw=3))
+    assert layer.weights["alpha"].shape.tuple == (3, 1)
+
+
+def test_a_local_model_factory_returns_the_layer_of_each_cell():
+    x, g = Input("factory_x", tw=1), Input("factory_g", tw=1)
+    mu = Fuzzify([0.0, 1.0], function="triangular")(g)
+    with pytest.raises(
+        TypeError,
+        match=r"factory_lm: what the input factory returns for the cell \(0,\) is a layer or a callable, got 5\.",
+    ):
+        LocalModel(input_function=lambda index: 5, name="factory_lm")(x, mu)

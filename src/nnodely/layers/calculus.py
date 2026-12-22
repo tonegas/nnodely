@@ -9,6 +9,13 @@ from typing import Any
 import keras
 import numpy as np
 
+from nnodely.core.checks import (
+    _checked_float,
+    _checked_int,
+    _checked_name,
+    _is_number,
+    _refuse,
+)
 from nnodely.core.layer import Layer
 from nnodely.core.shape import expand_to_rank, slice_axis
 from nnodely.core.stream import Stream, _object_repr
@@ -188,21 +195,18 @@ def _integration_step(
 
 def _validate_dt(dt, owner: str = "IntegrateStep") -> float:
     """The time step, a positive number."""
-    if isinstance(dt, bool) or not isinstance(dt, (int, float)):
-        raise TypeError(f"{owner}: dt must be a number, got {type(dt).__name__}.")
+    dt = _checked_float(owner, "dt", dt, what="a positive number")
     if dt <= 0:
-        raise ValueError(f"{owner}: dt must be positive, got {dt}.")
-    return float(dt)
+        _refuse(ValueError, owner, "dt", "a positive number", dt)
+    return dt
 
 
 def _validate_step(dt, owner: str) -> float | Stream:
     """The time step of an integral: a positive number, or a stream."""
     if isinstance(dt, Stream):
         return dt
-    if isinstance(dt, bool) or not isinstance(dt, (int, float)):
-        raise TypeError(
-            f"{owner}: dt must be a number or a stream, got {type(dt).__name__}."
-        )
+    if not _is_number(dt):
+        _refuse(TypeError, owner, "dt", "a positive number or a stream", dt)
     return _validate_dt(dt, owner)
 
 
@@ -224,16 +228,13 @@ def _validate_method(method, owner: str) -> IntegrationMethod:
 
 def _validate_substeps(substeps, owner: str) -> int:
     """The substeps a step is integrated in, a positive integer."""
-    if (
-        isinstance(substeps, bool)
-        or not isinstance(substeps, (int, np.integer))
-        or substeps < 1
-    ):
-        raise ValueError(
-            f"{owner}: substeps is the number of equal parts a step is "
-            f"integrated in, a positive integer; got {substeps!r}."
-        )
-    return int(substeps)
+    return _checked_int(
+        owner,
+        "substeps",
+        substeps,
+        minimum=1,
+        what="the number of equal parts a step is integrated in, a positive integer",
+    )
 
 
 def _history_and_signal(owner: str, inputs, history: tuple[str, ...]) -> list:
@@ -408,19 +409,20 @@ class IntegrateStep(Layer):
     ------
     ValueError
         If ``method`` is not one of :class:`IntegrationMethod` ("method must
-        be one of"), if ``dt`` is not positive ("dt must be positive"), if
+        be one of"), if ``dt`` is not positive ("dt is a positive number"), if
         ``rate`` has no window ("acts on the window of its stream"), if a
         method of several stages is given a window of more than one sample
-        ("by the Euler rule only"), if ``substeps`` is not a positive integer
-        ("substeps is the number") or is given a window of more than one
-        sample ("in one step per sample"), if ``init`` is not one sample of the
-        features and sequence of ``rate`` ("init holds the samples before
-        the first"), or if a stream ``dt`` is not one sample of one feature
-        ("dt is one sample").
+        ("by the Euler rule only"), if ``substeps`` is below 1 ("substeps is
+        the number") or is given a window of more than one sample ("in one
+        step per sample"), if ``init`` is not one sample of the features and
+        sequence of ``rate`` ("init holds the samples before the first"), or
+        if a stream ``dt`` is not one sample of one feature ("dt is one
+        sample").
     TypeError
-        If ``dt`` is not a number or a stream, if the layer is called before
-        it is configured, ``IntegrateStep(rate)``, or if it is called on more
-        than two streams ("is called on the signal, or on init, signal").
+        If ``dt`` is not a number or a stream, if ``substeps`` is not an
+        integer, if the layer is called before it is configured,
+        ``IntegrateStep(rate)``, or if it is called on more than two streams
+        ("is called on the signal, or on init, signal").
 
     See Also
     --------
@@ -586,7 +588,7 @@ class IntegrateStep(Layer):
     # ------------------------------------------------------------------
     def __call__(self, *inputs):
         if self._dt is None and self._dt_stream is None:
-            raise TypeError(f"{self.name}: dt must be a number or a stream, got None.")
+            _refuse(TypeError, self.name, "dt", "a positive number or a stream", None)
         # What the integral starts from is a predecessor like any other,
         # after the rate and before a step given as a stream, so that it is
         # reconnected the same way when reloading.
@@ -750,7 +752,7 @@ class Integrate:
 
         * ``dt`` is not positive, or ``method`` not one of
           :class:`IntegrationMethod` ("method must be one of");
-        * ``substeps`` is not a positive integer ("substeps is the number");
+        * ``substeps`` is below 1 ("substeps is the number");
         * ``init`` is given to a declared state ("only a hidden state takes
           an init"), or ``hidden`` without ``state``;
         * ``state`` has a window of several samples and ``method`` several
@@ -776,9 +778,9 @@ class Integrate:
         whose step integrates by a method of several stages, or in substeps
         ("needs the stages of a rollout").
     TypeError
-        If ``dt`` is not a number or a stream, if ``init`` is not a stream,
-        a number or None, if ``state`` is not an Input, or if ``rate`` is
-        not a stream.
+        If ``dt`` is not a number or a stream, if ``substeps`` is not an
+        integer, if ``init`` is not a stream, a number or None, if ``state``
+        is not an Input, or if ``rate`` is not a stream.
 
     See Also
     --------
@@ -1047,7 +1049,11 @@ class Integrate:
             )
         self._state = state
         self._hidden = hidden
-        self.name = _next_name("Integrate") if name is None else name
+        self.name = (
+            _next_name("Integrate")
+            if name is None
+            else _checked_name("Integrate", name)
+        )
         self._calls = 0
 
     def __repr__(self) -> str:
@@ -1476,17 +1482,14 @@ class _FiniteDifference(Layer):
     ):
         layer = type(self).__name__
         self._dt = _validate_dt(dt, layer)
-        if (
-            isinstance(poly_order, bool)
-            or not isinstance(poly_order, (int, np.integer))
-            or poly_order < 1
-        ):
-            raise ValueError(
-                f"{layer}: poly_order is the degree of the polynomial through "
-                "the poly_order + 1 newest samples, a positive integer; got "
-                f"{poly_order!r}."
-            )
-        self._poly_order = int(poly_order)
+        self._poly_order = _checked_int(
+            layer,
+            "poly_order",
+            poly_order,
+            minimum=1,
+            what="the degree of the polynomial through the poly_order + 1 newest "
+            "samples, a positive integer",
+        )
         super().__init__(
             name=name, dt=self._dt, poly_order=self._poly_order, **properties
         )
@@ -1596,14 +1599,16 @@ class DerivativeStep(_FiniteDifference):
     Raises
     ------
     ValueError
-        If ``dt`` is not positive ("dt must be positive"), if ``poly_order`` is not a positive integer, if ``x`` has
-        no window ("acts on the window of its stream"), or if ``init`` has
-        another number of samples, features or sequence ("init holds the
-        samples before the first").
+        If ``dt`` is not positive ("dt is a positive number"), if
+        ``poly_order`` is below 1, if ``x`` has no window ("acts on the
+        window of its stream"), or if ``init`` has another number of
+        samples, features or sequence ("init holds the samples before the
+        first").
     TypeError
-        If ``dt`` is not a number, if the layer is called before it is
-        configured, ``DerivativeStep(x)``, or if it is called on more than
-        two streams ("is called on the signal, or on init, signal").
+        If ``dt`` is not a number, or ``poly_order`` not an integer, if the
+        layer is called before it is configured, ``DerivativeStep(x)``, or if
+        it is called on more than two streams ("is called on the signal, or
+        on init, signal").
 
     See Also
     --------
@@ -1843,15 +1848,15 @@ class Derivative(_FiniteDifference):
     Raises
     ------
     ValueError
-        If ``dt`` is not positive, if ``poly_order`` is not a
-        positive integer, if ``x`` has no window ("acts on the window of its
-        stream") or more than one sample ("takes one sample per step"), or if
-        ``init`` has another number of samples, features or sequence ("init
-        holds the samples before the first").
+        If ``dt`` is not positive ("dt is a positive number"), if
+        ``poly_order`` is below 1, if ``x`` has no window ("acts on the
+        window of its stream") or more than one sample ("takes one sample per
+        step"), or if ``init`` has another number of samples, features or
+        sequence ("init holds the samples before the first").
     TypeError
-        If ``dt`` is not a number, if ``init`` is not a stream, a number or
-        None, if ``x`` is not a stream, or if the layer is called before it
-        is configured, ``Derivative(x)``.
+        If ``dt`` is not a number, or ``poly_order`` not an integer, if
+        ``init`` is not a stream, a number or None, if ``x`` is not a stream,
+        or if the layer is called before it is configured, ``Derivative(x)``.
 
     See Also
     --------

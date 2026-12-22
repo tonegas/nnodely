@@ -432,7 +432,7 @@ def test_a_constraint_refuses_a_dim_it_has_no_meaning_for(constraint, dim, messa
             "use method='project'",
         ),
         (lambda: C.Positive(method="clip"), ValueError, "method must be one of"),
-        (lambda: C.Increasing(axis=None), TypeError, "an int; got None"),  # type: ignore[arg-type]
+        (lambda: C.Increasing(axis=None), TypeError, "an integer; got None"),  # type: ignore[arg-type]
         (lambda: C.Simplex(axis=1.5), TypeError, "axis is a dim axis"),  # type: ignore[arg-type]
     ],
 )

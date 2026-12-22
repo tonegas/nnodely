@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import keras
+import numpy as np
 
-from nnodely.core.layer import Layer
-from nnodely.layers.parameter import Parameter, _check_weight_size
+from nnodely.core.checks import _checked_bool, _checked_int, _refuse
+from nnodely.core.layer import Layer, _WEIGHT_KINDS
+from nnodely.layers.parameter import Constant, Parameter, _check_weight_size
 
 
 @keras.saving.register_keras_serializable(package="nnodely")
@@ -127,14 +129,19 @@ class Linear(Layer):
     features : int, default 1
         The number of outputs. They take the place of all the features, or
         of the feature axis ``axis``.
-    kernel : str, keras.initializers.Initializer or Parameter, default "glorot_uniform"
-        The coefficients. An initializer, by name or object, draws them. A
-        :class:`Parameter` holds them, of the shape listed in Notes. Axes of
-        size 1 aside, any other shape raises.
-    bias : bool, str, keras.initializers.Initializer or Parameter, default True
-        The offset added to every output. ``True`` starts it from zeros, as
-        ``keras.layers.Dense`` does. ``False`` leaves it out. An
-        initializer, or a Parameter of the shape listed in Notes, sets it.
+    kernel : Parameter, Constant, str, keras.initializers.Initializer, float, list or numpy.ndarray, default "glorot_uniform"
+        The coefficients, of the shape listed in Notes. Axes of size 1
+        aside, any other shape raises. They are:
+
+        - drawn by an initializer, by name or object;
+        - trained from the values given, a number, a list or an array, in
+          the Parameter ``<name>_kernel``;
+        - held by a :class:`Parameter`, or fixed by a :class:`Constant`.
+    bias : Parameter, Constant, str, keras.initializers.Initializer, float, list, numpy.ndarray or bool, default True
+        The offset added to every output, of the shape listed in Notes.
+        ``True`` starts it from zeros, as ``keras.layers.Dense`` does.
+        ``False`` leaves it out. Any other setting sets it as for
+        ``kernel``.
     axis : int or None, default None
         The feature axis mapped, counted among the feature axes only: ``0``
         is the first, ``-1`` the last. ``None`` maps all the features at
@@ -169,11 +176,19 @@ class Linear(Layer):
     ValueError
         If ``shared_kernel=True`` is given without an ``axis`` ("needs an
         axis"). If ``axis`` is not a feature axis of ``x`` ("is not an axis
-        of the dim"). If a kernel or bias Parameter does not have the shape
-        of the weight ("kernel must have the shape ..."). If the layer is
-        called on several streams ("reads one stream, got 2").
+        of the dim"). If a kernel or bias given as a Parameter, a Constant or
+        values does not have the shape of the weight ("kernel must have the
+        shape ..."). If the layer is called on several streams ("reads one
+        stream, got 2"). Where the layer is configured, if ``kernel`` is
+        ``False`` ("Only bias can be left out with False"), if an initializer
+        name is unknown ("Keras knows no initializer"), or if ``features`` is
+        below 1.
     TypeError
-        If the layer is called before it is configured, ``Linear(x)``.
+        If the layer is called before it is configured, ``Linear(x)``. Where
+        the layer is configured, if ``kernel`` or ``bias`` is of no kind the
+        layer takes, a stream for one ("kernel is a Parameter, a Constant,
+        its starting values, ..."), or if a setting has another type
+        ("features is a positive integer").
 
     See Also
     --------
@@ -268,6 +283,16 @@ class Linear(Layer):
     >>> model = Modely("offset", inputs=[v], outputs=[Output("z", z)]).build()
     >>> keras.ops.convert_to_numpy(model({"v": np.array([[1.0, 2.0]])})["z"])  # 1 + 2 + 10
     array([[13.]], dtype=float32)
+
+    Values start a weight, which then trains; a Constant fixes it:
+
+    >>> from nnodely import Constant
+    >>> z = Linear(kernel=[[1.0], [1.0]], bias=Constant("ten", value=[10.0]))(v)
+    >>> model = Modely("fixed_offset", inputs=[v], outputs=[Output("z", z)]).build()
+    >>> keras.ops.convert_to_numpy(model({"v": np.array([[1.0, 2.0]])})["z"])  # 1 + 2 + 10
+    array([[13.]], dtype=float32)
+    >>> [p.name for p in model.parameters]  # the Constant is no Parameter
+    ['Linear..._kernel']
 
     ``bias=False`` leaves the bias out:
 
@@ -370,7 +395,18 @@ class Linear(Layer):
         ...
     TypeError: Linear has settings, so it is configured first and then called on its streams: Linear(...)(x), not Linear(x).
 
+    Only the bias can be left out:
+
+    >>> Linear(kernel=False)
+    Traceback (most recent call last):
+        ...
+    ValueError: Linear: kernel is a Parameter, a Constant, its starting values, an initializer name or a keras.initializers.Initializer, got False. Only bias can be left out with False.
+
     .. versionadded:: 2.0
+
+    .. versionchanged:: 2.1
+       ``kernel`` and ``bias`` also take a Constant or the values they start
+       from, and every setting is checked where the layer is configured.
     """
 
     _weight_labels = ("kernel", "bias")
@@ -379,21 +415,37 @@ class Linear(Layer):
     def __init__(
         self,
         features: int = 1,
-        kernel: Parameter | str | keras.initializers.Initializer = "glorot_uniform",
-        bias: Parameter | str | keras.initializers.Initializer | bool = True,
+        kernel: Parameter
+        | Constant
+        | str
+        | keras.initializers.Initializer
+        | float
+        | list
+        | np.ndarray = "glorot_uniform",
+        bias: Parameter
+        | Constant
+        | str
+        | keras.initializers.Initializer
+        | float
+        | list
+        | np.ndarray
+        | bool = True,
         axis: int | None = None,
         shared_kernel: bool = False,
         name: str | None = None,
     ):
-        if shared_kernel and axis is None:
+        if kernel is False:
+            hint = "Only bias can be left out with False."
+            _refuse(ValueError, "Linear", "kernel", _WEIGHT_KINDS, kernel, hint)
+        self._features = _checked_int("Linear", "features", features, minimum=1)
+        self._axis = None if axis is None else _checked_int("Linear", "axis", axis)
+        self._shared_kernel = _checked_bool("Linear", "shared_kernel", shared_kernel)
+        if self._shared_kernel and self._axis is None:
             raise ValueError(
                 "Linear shared_kernel shares the kernel along the dim axes it "
                 "does not project, so it needs an axis: without one, the whole "
                 "dim is projected at once."
             )
-        self._features = int(features)
-        self._axis = None if axis is None else int(axis)
-        self._shared_kernel = bool(shared_kernel)
         super().__init__(
             name,
             weights={"kernel": kernel, "bias": bias},
