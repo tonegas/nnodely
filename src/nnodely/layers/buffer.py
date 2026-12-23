@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import keras
 
+from nnodely.core.checks import _checked_int
 from nnodely.core.layer import Layer
 from nnodely.core.shape import expand_to_rank
 from nnodely.core.stream import Stream
@@ -106,16 +107,15 @@ class Buffer(Layer):
     Raises
     ------
     ValueError
-        If ``tw`` is not a positive integer ("tw is a positive int"), if
-        ``init`` is given with ``tw=1`` ("nothing for init to start"), if
-        ``u`` has a window of more than one sample ("collects a signal
-        computed one sample per step"), or if ``init`` has another number of
-        samples, features or sequence ("init holds the samples before the
-        first").
+        If ``tw`` is below 1 ("tw is a positive integer"), if ``init`` is
+        given with ``tw=1`` ("nothing for init to start"), if ``u`` has a
+        window of more than one sample ("collects a signal computed one
+        sample per step"), or if ``init`` has another number of samples,
+        features or sequence ("init holds the samples before the first").
     TypeError
-        If the layer is called before it is configured, ``Buffer(u)``, if
-        ``u`` is not a stream, or if ``init`` is not a stream, a number or
-        None.
+        If ``tw`` is not an integer ("tw is a positive integer"), if the
+        layer is called before it is configured, ``Buffer(u)``, if ``u`` is
+        not a stream, or if ``init`` is not a stream, a number or None.
 
     See Also
     --------
@@ -242,8 +242,7 @@ class Buffer(Layer):
                 "Buffer is configured first and called on the signal, like every "
                 "other layer: Buffer(tw=3)(u)."
             )
-        if isinstance(tw, bool) or not isinstance(tw, int) or tw < 1:
-            raise ValueError(f"Buffer: tw is a positive int, got {tw!r}.")
+        tw = _checked_int("Buffer", "tw", tw, minimum=1)
         if tw == 1 and init is not None:
             raise ValueError(
                 "Buffer: tw=1 holds the current sample alone, no past one, so "

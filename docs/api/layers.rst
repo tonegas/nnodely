@@ -147,7 +147,8 @@ They reduce the features of every sample.
 Calculus
 --------
 
-Derivatives with respect to an input or to time, integrators and ODE steps.
+Derivatives with respect to an input or to time, and integrators, by the Euler
+rule or by an explicit Runge-Kutta method.
 
 Guide: :doc:`../guide/physics`. Tutorial: :doc:`../tutorial/11_calculus`.
 
@@ -161,8 +162,6 @@ Guide: :doc:`../guide/physics`. Tutorial: :doc:`../tutorial/11_calculus`.
    IntegrateStep
    Integrate
    IntegrationMethod
-   Ode
-   OdeMethod
 
 Recurrence
 ----------

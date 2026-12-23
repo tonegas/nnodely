@@ -166,11 +166,12 @@ def test_train_with_parameters():
     )
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear():
     input1 = Input("in1", tw=1)
     target = Input("target1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -181,19 +182,20 @@ def test_training_values_fir_linear():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -243,13 +245,14 @@ def test_training_values_fir_linear():
     assert_weights([-51.0], [[-51.0]], [-15.0])
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear_only_model():
     ## The old test trained one sub-model at a time (`trainModel(models=...)`);
     ## the new API has a single model, so the other block is frozen instead
     input1 = Input("in1", tw=1)
     target = Input("target1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -260,19 +263,20 @@ def test_training_values_fir_linear_only_model():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -328,11 +332,12 @@ def test_training_values_fir_linear_only_model():
     assert_weights([1.0], [[-3.0]], [-3.0])
 
 
+@pytest.mark.extended
 def test_training_values_fir_linear_more_samples():
     input1 = Input("in1", tw=1)
     target = Input("out1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -343,19 +348,20 @@ def test_training_values_fir_linear_more_samples():
     model.minimize("error", source=output2, target=target, loss="mse")
     model.build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert linear_out.weights["kernel"].param is not None
     assert linear_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        linear_out.weights["kernel"].param.assign([[1.0]])
-        linear_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        linear_out.weights["kernel"].assign([[1.0]])
+        linear_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -409,12 +415,13 @@ def test_training_values_fir_linear_more_samples():
     assert_weights([-162.75], [[-162.75]], [-15.75])
 
 
+@pytest.mark.extended
 def test_training_values_linear_fir_window():
     input1 = Input("in1", dim=2, tw=2)
     target = Input("target", tw=1)
 
     lin_out = Linear(features=1)(input1)
-    fir_kernel = Parameter("fir_kernel", value=[4.0, 5.0])
+    fir_kernel = Parameter("fir_kernel", value=[4.0, 5.0], tw=2)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(lin_out)
 
     output1 = Output("out1", lin_out)
@@ -426,13 +433,11 @@ def test_training_values_linear_fir_window():
 
     assert lin_out.weights["kernel"].param is not None
     assert lin_out.weights["bias"].param is not None
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
 
     def reset_weights():
-        lin_out.weights["kernel"].param.assign([[-1.0], [-5.0]])
-        lin_out.weights["bias"].param.assign([1.0])
-        fir_weight.assign([4.0, 5.0])
+        lin_out.weights["kernel"].assign([[-1.0], [-5.0]])
+        lin_out.weights["bias"].assign([1.0])
+        fir_kernel.assign([4.0, 5.0])
 
     def assert_weights(kernel, bias, fir_kernel):
         np.testing.assert_allclose(
@@ -442,7 +447,10 @@ def test_training_values_linear_fir_window():
             to_numpy(lin_out.weights["bias"].param), bias, rtol=1e-5, atol=1e-5
         )
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
 
     reset_weights()
@@ -495,7 +503,7 @@ def test_training_values_fir_and_linear_closed_loop():
     target1 = Input("target1", tw=1)
     target2 = Input("target2", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     lin_out = Linear(features=1, kernel="ones", bias="ones")(input2)
     output1 = Output("out1", fir_out)
@@ -505,19 +513,20 @@ def test_training_values_fir_and_linear_closed_loop():
     body1 = Modely("body1", inputs=[input1], outputs=[output1]).build()
     body2 = Modely("body2", inputs=[input2], outputs=[output2]).build()
 
-    fir_weight = fir_kernel.param
-    assert fir_weight is not None
     assert lin_out.weights["kernel"].param is not None
     assert lin_out.weights["bias"].param is not None
 
     def reset_weights():
-        fir_weight.assign([1.0])
-        lin_out.weights["kernel"].param.assign([[1.0]])
-        lin_out.weights["bias"].param.assign([1.0])
+        fir_kernel.assign([1.0])
+        lin_out.weights["kernel"].assign([[1.0]])
+        lin_out.weights["bias"].assign([1.0])
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(lin_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -608,6 +617,7 @@ def test_training_values_fir_and_linear_closed_loop():
     assert_weights([1.0], [[-3.0]], [-3.0])
 
 
+@pytest.mark.extended
 def test_training_values_linear():
     input1 = Input("in1", tw=1)
     target = Input("out1", tw=1)
@@ -937,6 +947,7 @@ def test_resolve_loss_instance_and_config():
     )
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("loss_name", ["mse", "mae", "huber", "log_cosh"])
 def test_train_with_named_loss(loss_name):
     input_node = Input(f"{loss_name}_input", tw=1)
@@ -1032,6 +1043,7 @@ def test_train_with_custom_loss_function():
     np.testing.assert_allclose(to_numpy(linear.weights["bias"].param), [1.4], atol=1e-5)
 
 
+@pytest.mark.extended
 def test_train_with_loop():
     state = Input("state", tw=1)
     x = Input("x", seq=5, tw=1)
@@ -1107,6 +1119,7 @@ def test_train_with_loop():
     assert history.losses["loss"][-1] < history.losses["loss"][0]
 
 
+@pytest.mark.extended
 @pytest.mark.skipif(
     keras.backend.backend() == "torch",
     reason="jit_compile on the torch backend is torch.compile, not XLA",
@@ -1128,9 +1141,8 @@ def test_train_with_loop_under_xla():
 
     values = np.linspace(0.0, 1.0, 20)
     data = DataLoader(model, source={"x": values, "target": 2.0 * values})
-    history = model.train(
-        train_data=data, epochs=5, batch_size=4, lr=0.01, jit_compile=True
-    )
+    model.jit_compile = True
+    history = model.train(train_data=data, epochs=5, batch_size=4, lr=0.01)
 
     assert model._keras_model is not None
     assert model._keras_model.jit_compile
@@ -1155,6 +1167,7 @@ def test_train_compiled_or_not_gives_the_same_losses():
     losses = {}
     for jit_compile in (True, False):
         model.build(keep_weights=False)
+        model.jit_compile = jit_compile
         result = model.train(
             data,
             epochs=3,
@@ -1163,13 +1176,28 @@ def test_train_compiled_or_not_gives_the_same_losses():
             lr=0.01,
             shuffle=False,
             verbose=False,
-            jit_compile=jit_compile,
         )
         assert model._keras_model is not None
         assert model._keras_model.jit_compile is jit_compile
         losses[jit_compile] = result.losses["loss"]
 
     np.testing.assert_allclose(losses[True], losses[False], rtol=1e-5)
+
+
+def test_train_without_jit_compile_runs_op_by_op():
+    # Without run_eagerly, Keras traces the step of TensorFlow into a graph
+    # whatever jit_compile says.
+    x, y = Input("eager_x", tw=1), Input("eager_y", tw=1)
+    out = Output("eager_out", Linear(features=1, bias=False)(x))
+    model = Modely("eager_model", inputs=[x], outputs=[out])
+    model.minimize("eager_fit", out, y)
+    model.build()
+    data = DataLoader(model, source={"eager_x": [1.0, 2.0], "eager_y": [2.0, 4.0]})
+    for jit_compile, eager in (("auto", False), (False, True)):
+        model.jit_compile = jit_compile
+        model.train(data, epochs=1, verbose=False)
+        assert model._keras_model is not None
+        assert model._keras_model.run_eagerly is eager
 
 
 def test_masked_loss_ignores_padded_target_steps():
@@ -1304,7 +1332,7 @@ def test_train_target_window_of_an_input_with_a_wider_window():
     # x feeds the model through sw(3) and is its own target through next(), so
     # the data column of x is four samples wide while the target is the last.
     x = Input("wide_target_x", tw=(3, 1))
-    taps = Parameter("wide_target_taps", value=np.ones(3))
+    taps = Parameter("wide_target_taps", value=np.ones(3), tw=3)
     fir = Fir(features=1, kernel=taps, bias=False, name="wide_target_fir")(
         [TimeRange(0, 3)(x)]
     )
@@ -1350,7 +1378,6 @@ def test_train_refuses_arguments_it_cannot_use():
         ({"batch_size": 0}, ValueError, "batch_size is a positive integer"),
         ({"lr": -1.0}, ValueError, "lr is a non-negative number"),
         ({"shuffle": "no"}, TypeError, "shuffle is True or False"),
-        ({"jit_compile": "yes"}, ValueError, "jit_compile is 'auto', True or False"),
         ({"optimizer_kwargs": {"learning_rate": 0.5}}, ValueError, "lr argument"),
     ]
     for kwargs, error, message in cases:

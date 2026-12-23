@@ -5,6 +5,9 @@ from pathlib import Path
 import keras
 import numpy as np
 
+from nnodely import constraints
+from nnodely.core.checks import _checked_int
+
 
 def _traces_backward_pass(model) -> bool:
     """True if any layer of the graph evaluates a backward pass of its own.
@@ -100,11 +103,6 @@ def _static_input_signature(keras_model, batch_size: int, seq: int | None, name:
     return [keras.tree.map_structure(spec, keras_model._inputs_struct)]
 
 
-def _positive_int(value, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"export_onnx(): {name} is a positive int, got {value!r}.")
-
-
 def _export_file(path, filename: str | None, model_name: str, suffix: str) -> Path:
     """The file an exporter writes: ``filename`` (the model name by default)
     in the folder ``path``, with ``suffix`` added unless it already ends so."""
@@ -121,6 +119,7 @@ def export_keras(model, path: str | os.PathLike, filename: str | None = None) ->
     if model._keras_inference_model is None:
         raise ValueError("Model is not built. Call build() before export_keras().")
     model._check_names_built()
+    model._check_one_step()
 
     if not isinstance(model._keras_inference_model, keras.Model):
         raise TypeError(
@@ -179,9 +178,10 @@ def export_onnx(
     if model._keras_inference_model is None:
         raise ValueError("Model is not built. Call build() before export_onnx().")
     model._check_names_built()
-    _positive_int(batch_size, "batch_size")
+    model._check_one_step()
+    _checked_int("export_onnx()", "batch_size", batch_size, minimum=1)
     if seq is not None:
-        _positive_int(seq, "seq")
+        _checked_int("export_onnx()", "seq", seq, minimum=1)
 
     backend = keras.backend.backend()
     converter = _CONVERTERS.get(backend)
@@ -237,15 +237,16 @@ def export_onnx(
 
     # Every axis fixed: the torch exporter keeps no dynamic axis right, and
     # jax2onnx none through nnodely's layers.
-    export_model.export(
-        file,
-        format="onnx",
-        verbose=verbose,
-        input_signature=_static_input_signature(
-            export_model, batch_size, seq, model.name
-        ),
-        opset_version=opset_version,
-    )
+    with constraints._running(exporting_onnx=True):
+        export_model.export(
+            file,
+            format="onnx",
+            verbose=verbose,
+            input_signature=_static_input_signature(
+                export_model, batch_size, seq, model.name
+            ),
+            opset_version=opset_version,
+        )
     _refuse_unknown_operators(file, model.name)
     _set_onnx_io_names(model, file, seq)
 

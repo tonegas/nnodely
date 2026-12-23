@@ -7,6 +7,7 @@ from typing import Any, TypeGuard
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_bool, _checked_name, _refuse
 from nnodely.core.dag import _undeclared_inputs, _next_name
 from nnodely.core.layer import Identity, Layer, _refuse_uncalled
 from nnodely.core.modely import Modely
@@ -204,11 +205,13 @@ class CellSumImpl(keras.layers.Layer):
 class _CellWeight(Multiply):
     """A stack of cells weighted by their memberships, of dim ``(N,)``, which
     line up with the stack's last dim axis, a broadcast plain arithmetic
-    refuses. Either may hold one sample of the window, weighed along the
+    refuses. A stack of one cell, the same in every cell, broadcasts to all of
+    them. Either may hold one sample of the window, weighed along the
     other's: :class:`LocalModel` checks the windows."""
 
     def output_shape(self, *inputs):
         stack, mu = inputs[0].shape, inputs[1].shape
+        stack = stack.replace(dim=(*stack.dim[:-1], mu.dim[0]))
         if stack.tw is None:
             return stack
         return stack.replace(tw=max(stack.tw, mu.tw))
@@ -310,8 +313,10 @@ class LocalModel:
     TypeError
         If a function is a class ("pass a layer instance, shared by every
         cell, or a factory"), or is not callable ("must be a layer or a
-        callable"). If the inputs or the activations are not streams ("must be
-        Streams").
+        callable"). If ``vectorized`` is not ``True`` or ``False``. If the
+        inputs or the activations are not streams ("must be Streams"). If a
+        factory returns what is neither a layer nor a callable ("what the input
+        factory returns for the cell (0,) is a layer or a callable").
     ValueError
         If an activation has a sequence or more than one dim axis ("must have
         no sequence, dim (cells,)"). Without an input function, if there is
@@ -433,7 +438,7 @@ class LocalModel:
     ``vectorized=True`` computes both cells with one filter of 2 channels:
     the sum of the window, 6, and 10 times its newest sample, 30:
 
-    >>> kernel = Parameter("both", value=[[1.0, 0.0], [1.0, 0.0], [1.0, 10.0]])
+    >>> kernel = Parameter("both", value=[[1.0, 0.0], [1.0, 0.0], [1.0, 10.0]], tw=3)
     >>> z = LocalModel(Fir(features=2, kernel=kernel, bias=False), vectorized=True)(u, mu)
     >>> model = Modely("vectorized", inputs=[u, g], outputs=[Output("z", z)]).build()
     >>> window = {"u": np.array([[[1.0], [2.0], [3.0]]]), "g": np.array([[[0.25]]])}
@@ -512,8 +517,12 @@ class LocalModel:
                 )
         self._input_function = input_function
         self._output_function = output_function
-        self._vectorized = bool(vectorized)
-        self.name = _next_name("LocalModel") if name is None else name
+        self._vectorized = _checked_bool("LocalModel", "vectorized", vectorized)
+        self.name = (
+            _next_name("LocalModel")
+            if name is None
+            else _checked_name("LocalModel", name)
+        )
         # The layers made for the cells, kept so every call of this LocalModel
         # applies the same ones, and so shares their weights.
         self._cells: dict[tuple[str, int], Callable] = {}
@@ -589,7 +598,8 @@ class LocalModel:
                         f"{self.name}: without an input function the input is "
                         f"weighted as it is, so there must be one, got {len(inputs)}."
                     )
-                # The same for every cell: evaluated once.
+                # The same for every cell: evaluated once, and stacked once,
+                # since the memberships broadcast it to every cell.
                 shared = inputs[0] if function is None else function(inputs)
                 if isinstance(shared, list):
                     raise ValueError(
@@ -597,7 +607,7 @@ class LocalModel:
                         f"to each of the {len(inputs)} inputs, and a cell is one "
                         "stream: pass one input, or a function that combines them."
                     )
-                values = [shared] * len(indices)
+                values = [shared]
             else:
                 values = [
                     self._cell("in", function, i, index)(inputs)
@@ -669,5 +679,14 @@ class LocalModel:
                 # )
                 self._cells[(role, i)] = function
             else:
-                self._cells[(role, i)] = function(index)
+                cell = function(index)
+                if not callable(cell):
+                    _refuse(
+                        TypeError,
+                        self.name,
+                        f"what the {role}put factory returns for the cell {index}",
+                        "a layer or a callable",
+                        cell,
+                    )
+                self._cells[(role, i)] = cell
         return self._cells[(role, i)]

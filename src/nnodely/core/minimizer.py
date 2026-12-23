@@ -1,9 +1,11 @@
+import math
 import warnings
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_float, _refuse
 from nnodely.core.dag import Table, _nodes_by_model, _resolve, _toposort
 from nnodely.core.layer import Layer
 from nnodely.core.shape import OUTER_AXIS, expand_to_rank, outer_view
@@ -85,19 +87,10 @@ def _validate_gain(gain, minimizer: str) -> float:
 
     A negative gain would maximize the error it weighs.
     """
-    if isinstance(gain, (bool, np.bool_)) or not isinstance(
-        gain, (int, float, np.integer, np.floating)
-    ):
-        raise TypeError(
-            f"The gain of minimizer {minimizer!r} must be a number, got "
-            f"{type(gain).__name__}."
-        )
-    gain = float(gain)
-    if not np.isfinite(gain) or gain < 0:
-        raise ValueError(
-            f"The gain of minimizer {minimizer!r} must be finite and not "
-            f"negative, got {gain}."
-        )
+    owner, what = f"Minimizer {minimizer!r}", "a finite non-negative number"
+    gain = _checked_float(owner, "gain", gain, minimum=0, what=what)
+    if math.isinf(gain):
+        _refuse(ValueError, owner, "gain", what, gain)
     return gain
 
 

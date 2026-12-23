@@ -22,7 +22,9 @@ from nnodely import (
     Floor,
     Fuzzify,
     GELU,
+    Integrate,
     IntegrateStep,
+    IntegrationMethod,
     Interpolation,
     Log,
     Log10,
@@ -30,7 +32,6 @@ from nnodely import (
     Modely,
     Input,
     Negative,
-    Ode,
     Output,
     Fir,
     LeakyReLU,
@@ -74,6 +75,7 @@ from nnodely import (
     Sinh,
     Square,
 )
+from nnodely import constraints as C
 from nnodely.core.layer import Identity, Layer
 from nnodely.layers.partitions import Select
 from conftest import to_numpy
@@ -422,11 +424,11 @@ def test_export_onnx_fixes_the_batch_it_is_given(tmp_path):
         Modely.run_onnx(tmp_path / "one.onnx", three)
     with pytest.raises(Exception, match="dimensions"):
         Modely.run_onnx(tmp_path / "three.onnx", one)
-    with pytest.raises(ValueError, match="batch_size is a positive int"):
+    with pytest.raises(ValueError, match="batch_size is a positive integer"):
         model.export_onnx(tmp_path, "wrong", batch_size=0)
-    with pytest.raises(ValueError, match="batch_size is a positive int"):
+    with pytest.raises(TypeError, match="batch_size is a positive integer"):
         model.export_onnx(tmp_path, "wrong", batch_size=1.5)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="seq is a positive int"):
+    with pytest.raises(ValueError, match="seq is a positive integer"):
         model.export_onnx(tmp_path, "wrong", seq=0)
 
 
@@ -554,6 +556,7 @@ def test_concatenate_save_keras_and_html(tmp_path):
     assert '"class": "TimeConcatenate"' in html
 
 
+@pytest.mark.extended
 def test_equation_learner_save_keras_and_html(tmp_path):
     model = _equation_learner_model()
     inputs = {
@@ -677,6 +680,7 @@ def test_local_model_save_keras_and_html(tmp_path):
     assert "onnx_local_function" in html
 
 
+@pytest.mark.extended
 def test_local_model_with_fuzzy_product_round_trips(tmp_path):
     x = Input("save_local_x", dim=1, tw=3)
     j = Input("save_local_j", dim=1, tw=1)
@@ -980,9 +984,10 @@ def _integrate_model():
     velocity = IntegrateStep(dt=dt)(0.2, acceleration)
     relations = {
         "i_euler": IntegrateStep(method="euler", dt=dt)(window),
-        "i_trapezoidal": IntegrateStep(method="trapezoidal", dt=dt / 2)(state, window),
-        "i_rectangular": IntegrateStep(method="rectangular", dt=dt)(1.5, window),
-        "i_position": IntegrateStep(method="trapezoidal", dt=dt)(-0.3, velocity),
+        "i_half_dt": IntegrateStep(dt=dt / 2)(state, window),
+        "i_init": IntegrateStep(dt=dt)(1.5, window),
+        "i_position": IntegrateStep(dt=dt)(-0.3, velocity),
+        "i_dt_stream": IntegrateStep(dt=x0)(state, window),
         # Integrating the backward difference with the same initial condition
         # gives the signal back.
         "i_inverse": IntegrateStep(dt=dt)(x0, DerivativeStep(dt=dt)(x0, signal)),
@@ -994,21 +999,29 @@ def _integrate_model():
     ).build()
 
 
-def _ode_step_model():
-    position = Input("ode_step_p", dim=1, tw=1)
-    velocity = Input("ode_step_v", dim=1, tw=1)
-    stiffness = Parameter("ode_step_k", value=[2.0])
-    damping = Constant("ode_step_c", value=[0.3])
+def _runge_kutta_rollout_model():
+    position = Input("rk_rollout_p", dim=1, tw=1)
+    velocity = Input("rk_rollout_v", dim=1, tw=1)
+    stiffness = Parameter("rk_rollout_k", value=[2.0])
+    damping = Constant("rk_rollout_c", value=[0.3])
+    method = IntegrationMethod.RUNGE_KUTTA_4
 
-    def field(p, v):
-        return [v, -1.0 * stiffness * p - damping * v]
-
-    p_next, v_next = Ode(field, [position, velocity], dt=0.1, method="rk4")
-    return Modely(
-        "ode_step",
-        inputs=[position, velocity],
-        outputs=[Output("ode_step_p_next", p_next), Output("ode_step_v_next", v_next)],
-    ).build()
+    p_next = Integrate(dt=0.1, method=method, substeps=2, state=position)(velocity)
+    v_next = Integrate(dt=0.1, method=method, substeps=2, state=velocity)(
+        -1.0 * stiffness * position - damping * velocity
+    )
+    return (
+        Modely(
+            "rk_rollout",
+            inputs=[position, velocity],
+            outputs=[
+                Output("rk_rollout_p_next", p_next),
+                Output("rk_rollout_v_next", v_next),
+            ],
+        )
+        .loop(seq=5)
+        .build()
+    )
 
 
 def _composition_model():
@@ -1074,9 +1087,7 @@ def _loop_trajectory_model():
         "loop_traj_damping", value=[0.5]
     ) * TimeSelect(idx=-1)(DerivativeStep(dt=dt)(window))
     velocity_step = IntegrateStep(dt=dt)(velocity, acceleration)
-    position_step = IntegrateStep(method="trapezoidal", dt=dt)(
-        TimeSelect(idx=-1)(window), velocity_step
-    )
+    position_step = IntegrateStep(dt=dt)(TimeSelect(idx=-1)(window), velocity_step)
     position_next = Output("loop_traj_position_next", position_step)
     velocity_next = Output("loop_traj_velocity_next", velocity_step)
     body = Modely(
@@ -1178,19 +1189,21 @@ def _shared_body_model():
     ).build()
 
 
-def _ode_loop_model():
-    x = Input("ode_loop_x", dim=1, tw=1)
-    rate = Parameter("ode_loop_rate", value=[1.0])
+def _runge_kutta_loop_model():
+    x = Input("rk_loop_x", dim=1, tw=1)
+    rate = Parameter("rk_loop_rate", value=[1.0])
     body_output = Output(
-        "ode_loop_next",
-        Ode(lambda state: -1.0 * rate * state, x, 0.05, method="rk4"),
+        "rk_loop_next",
+        Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(
+            -1.0 * rate * x
+        ),
     )
-    body = Modely("ode_loop_body", inputs=[x], outputs=[body_output]).build()
+    body = Modely("rk_loop_body", inputs=[x], outputs=[body_output])
 
-    seed = Input("ode_loop_seed", dim=1, seq=6, tw=1)
-    loop = Loop(f=body, feedback={x: body_output}, name="ode_loop", init={x: seed})()
+    seed = Input("rk_loop_seed", dim=1, seq=6, tw=1)
+    loop = Loop(f=body, name="rk_loop", init={x: seed})()
     return Modely(
-        "ode_loop", inputs=[seed], outputs=[Output("ode_loop_out", loop)]
+        "rk_loop", inputs=[seed], outputs=[Output("rk_loop_out", loop)]
     ).build()
 
 
@@ -1257,13 +1270,13 @@ _LAYER_SUITE = pytest.mark.parametrize(
         _fuzzy_local_model,
         _derivative_model,
         _integrate_model,
-        _ode_step_model,
+        _runge_kutta_rollout_model,
         _composition_model,
         _loop_final_state_model,
         _loop_trajectory_model,
         _nested_loop_model,
         _shared_body_model,
-        _ode_loop_model,
+        _runge_kutta_loop_model,
         _complete_vehicle_model,
     ],
     ids=lambda factory: factory.__name__.strip("_").removesuffix("_model"),
@@ -1375,6 +1388,7 @@ def test_export_onnx_seq_ops_take_the_length_they_are_given(tmp_path):
         )
 
 
+@pytest.mark.extended
 @_LAYER_SUITE
 def test_save_load_behaves_like_original(tmp_path, model_factory):
     model = _randomize_trainable_weights(model_factory())
@@ -1411,6 +1425,7 @@ def test_loaded_model_rebuilt_with_new_minimizers_keeps_its_weights(
     _assert_same_outputs(loaded(dict(inputs)), expected)
 
 
+@pytest.mark.extended
 def test_fine_tune_a_loaded_model_with_its_own_minimizers(tmp_path):
     samples = np.linspace(0.0, 1.0, 64, dtype=np.float32)
     x = Input("fine_tune_x", dim=1, tw=3)
@@ -1522,6 +1537,99 @@ def test_export_keras_leaves_minimizers_out(tmp_path):
     )
 
 
+def _constrained_model():
+    x = Input("constrained_x", dim=2, tw=1)
+    bounded = Parameter(
+        "bounded",
+        value=[0.2, 0.7],
+        constraint=C.Interval(0.0, 1.0, method=C.ConstraintMethod.TRANSFORM),
+    )
+    positive = Parameter("positive", dim=2, constraint=C.Positive(1e-3))
+    out = Output("constrained_y", bounded * x + positive)
+    return Modely("constrained", inputs=[x], outputs=[out]).build()
+
+
+def test_a_constraint_is_saved_with_its_parameter(tmp_path):
+    model = _constrained_model()
+    model.save(tmp_path / "saved")
+    restored = Modely.load(tmp_path / "saved")
+
+    for name in ("bounded", "positive"):
+        before, after = model.parameters[name], restored.parameters[name]
+        assert repr(after.constraint) == repr(before.constraint)
+        np.testing.assert_allclose(after.value, before.value, rtol=1e-6)
+    # Transformed, the variable holds z: loaded, it gives the same value.
+    np.testing.assert_allclose(
+        restored.parameters["bounded"].value, [0.2, 0.7], rtol=1e-6
+    )
+
+
+def test_export_keras_computes_a_transformed_parameter_as_the_model_does(tmp_path):
+    model = _constrained_model()
+    inputs = {"constrained_x": np.ones((1, 1, 2), dtype=np.float32)}
+    expected = model(dict(inputs))["constrained_y"]
+
+    model.export_keras(tmp_path, "constrained")
+    restored = Modely.import_keras(tmp_path / "constrained.keras")
+    result = restored(inputs, training=False)  # type: ignore
+
+    np.testing.assert_allclose(
+        to_numpy(result["constrained_y"]), to_numpy(expected), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("k", [2, 3, 4])
+def test_a_transformed_rotation_exports_to_onnx(tmp_path, k):
+    pytest.importorskip("onnxruntime")
+    value, _ = np.linalg.qr(np.random.default_rng(k).normal(size=(k, k)))
+    value[:, 0] *= np.linalg.det(value)  # a rotation, not a reflection
+    x = Input("rotation_x", dim=(k, k), tw=1)
+    rotation = Parameter(
+        "rotation",
+        value=value,
+        constraint=C.Rotation(method=C.ConstraintMethod.TRANSFORM),
+    )
+    model = Modely(
+        "rotation", inputs=[x], outputs=[Output("rotation_out", x * rotation)]
+    ).build()
+    inputs = {"rotation_x": np.ones((1, 1, k, k), dtype=np.float32)}
+    expected = to_numpy(model(inputs)["rotation_out"])
+
+    model.export_onnx(tmp_path, "rotation")
+    result = Modely.run_onnx(tmp_path / "rotation.onnx", inputs, return_dict=True)
+
+    assert isinstance(result, dict)
+    np.testing.assert_allclose(expected[0, 0], value, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        to_numpy(result["rotation_out"]), expected, rtol=1e-5, atol=1e-5
+    )
+
+
+def test_a_transformed_rotation_by_the_backend_exports_to_onnx_on_tensorflow_alone(
+    tmp_path,
+):
+    pytest.importorskip("onnxruntime")
+    x = Input("rotation_x", dim=(3, 3), tw=1)
+    rotation = Parameter(
+        "rotation",
+        value=np.eye(3),
+        constraint=C.Rotation(closed_form=False, method=C.ConstraintMethod.TRANSFORM),
+    )
+    model = Modely(
+        "rotation", inputs=[x], outputs=[Output("rotation_out", x * rotation)]
+    ).build()
+
+    if keras.backend.backend() == "tensorflow":
+        model.export_onnx(tmp_path, "rotation")
+        assert (tmp_path / "rotation.onnx").exists()
+    else:
+        with pytest.raises(ValueError, match="export_onnx exports no solve"):
+            model.export_onnx(tmp_path, "rotation")
+    # The model still runs by the backend's solve after the export.
+    assert not C._exporting_onnx
+    model({"rotation_x": np.ones((1, 1, 3, 3), dtype=np.float32)})
+
+
 def test_export_onnx_leaves_minimizers_out(tmp_path):
     pytest.importorskip("onnxruntime")
     model = _minimized_model()
@@ -1553,8 +1661,7 @@ def _fir_model(name, gain):
     x = Input(f"{name}_x", tw=2)
     fir = Fir(features=1, bias=False)(x)  # left unnamed
     model = Modely(name, inputs=[x], outputs=[Output(f"{name}_out", fir)]).build()
-    assert fir.weights["kernel"].param is not None
-    fir.weights["kernel"].param.assign(np.full((2, 1), gain, dtype=np.float32))
+    fir.weights["kernel"].assign(np.full((2, 1), gain, dtype=np.float32))
     return model, fir
 
 
@@ -1569,8 +1676,7 @@ def test_a_loaded_layer_keeps_its_name_and_its_own_weights(tmp_path):
     loaded_fir = next(node for node in loaded._order if isinstance(node, Fir))
     # One name, two layers: a layer is told apart by the object it comes from.
     assert loaded_fir.name == ours.name
-    assert ours.weights["kernel"].param is not None
-    ours.weights["kernel"].param.assign(np.ones((2, 1), dtype=np.float32))
+    ours.weights["kernel"].assign(np.ones((2, 1), dtype=np.float32))
 
     x = model._inputs[0]
     both = Modely(
@@ -1592,10 +1698,7 @@ def test_a_reloaded_model_stays_apart_from_its_original(tmp_path):
     original, fir = _fir_model("reload", 1.0)
     original.save(tmp_path / "reload")
     copy = Modely.load(tmp_path / "reload")
-    assert fir.weights["kernel"].param is not None
-    fir.weights["kernel"].param.assign(
-        np.full((2, 1), 2.0, dtype=np.float32)
-    )  # trained on
+    fir.weights["kernel"].assign(np.full((2, 1), 2.0, dtype=np.float32))  # trained on
 
     z = Input("reload_z", tw=2)
     both = Modely(
@@ -1629,8 +1732,7 @@ def test_one_file_loaded_twice_gives_two_models(tmp_path):
     model.save(tmp_path / "twice")
     first, second = Modely.load(tmp_path / "twice"), Modely.load(tmp_path / "twice")
     second_fir = next(node for node in second._order if isinstance(node, Fir))
-    assert second_fir.weights["kernel"].param is not None
-    second_fir.weights["kernel"].param.assign(np.full((2, 1), 5.0, dtype=np.float32))
+    second_fir.weights["kernel"].assign(np.full((2, 1), 5.0, dtype=np.float32))
 
     np.testing.assert_allclose(
         to_numpy(first({"twice_x": _WINDOW_OF_ONES})["twice_out"]), [[[2.0]]]
@@ -1644,7 +1746,7 @@ def test_a_loop_closed_over_a_generated_layer_reloads_beside_its_original(tmp_pa
     # Once a failure: a load renamed the body's layer while the Loop still
     # named it as the output it feeds back.
     s = Input("bare_s", tw=1)
-    gain = Parameter("bare_gain", value=[2.0])
+    gain = Parameter("bare_gain", value=[2.0], tw=1)
     # A body output, unnamed.
     bare = Fir(features=1, kernel=gain, bias=False)(s)
     body = Modely("bare_body", inputs=[s], outputs=[bare]).build()
@@ -1709,11 +1811,10 @@ def test_a_model_saved_without_weights_loads_as_freshly_built(tmp_path):
     model = Modely(
         "architecture", inputs=[x], outputs=[Output("architecture_out", fir * gain)]
     ).build()
-    assert fir.weights["kernel"].param is not None and gain.param is not None
-    fir.weights["kernel"].param.assign(
+    fir.weights["kernel"].assign(
         np.full((2, 1), 5.0, dtype=np.float32)
     )  # as if trained
-    gain.param.assign([7.0])
+    gain.assign([7.0])
 
     path = tmp_path / "architecture"
     model.save(path)
@@ -1848,6 +1949,7 @@ def test_a_called_model_is_saved_in_a_folder_of_its_own(tmp_path):
     ]
 
 
+@pytest.mark.extended
 def test_a_model_called_several_times_is_saved_once_and_loaded_as_one(tmp_path):
     block = _cascade_block("co_block").build()
     calls = [Input(f"co_x{i}", tw=3) for i in range(3)]
@@ -1959,7 +2061,7 @@ def test_a_model_called_in_a_loop_body_and_outside_is_one_model_once_loaded(tmp_
     loaded = Modely.load(saved)
     assert [m.name for m in loaded.models] == [m.name for m in model.models]
     # One model, so one gain: changing it changes both of its calls.
-    loaded.models["cl_scaled"].parameters["cl_gain"].param.assign([1.0])
+    loaded.models["cl_scaled"].parameters["cl_gain"].assign([1.0])
     result = loaded(dict(inputs))
     np.testing.assert_allclose(to_numpy(result["cl_once"]).ravel(), [1.0, 1.0])
     np.testing.assert_allclose(
@@ -1976,7 +2078,9 @@ def _parameter_weights_model():
     """A Fir and a Linear whose kernels and biases are all Parameters."""
     x = Input("weights_x", dim=2, tw=3)
     parameters = [
-        Parameter("weights_fir_kernel", value=[[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]]),
+        Parameter(
+            "weights_fir_kernel", value=[[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]], tw=3
+        ),
         Parameter("weights_fir_bias", value=[0.1, -0.2]),
         Parameter("weights_linear_kernel", value=[[1.0, 2.0], [3.0, 4.0]]),
         Parameter("weights_linear_bias", value=[0.5, -0.5]),
@@ -2218,9 +2322,9 @@ def _moving_centers_model():
         ],
     ).build()
     # As if trained: the centers and the widths moved from where they started.
-    centers.param.assign(np.array([-0.2, 0.6, 1.3], dtype=np.float32))  # type: ignore
-    width.param.assign(np.array([0.5, 0.8], dtype=np.float32))  # type: ignore
-    sigma.param.assign(np.array([0.7], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([-0.2, 0.6, 1.3], dtype=np.float32))
+    width.assign(np.array([0.5, 0.8], dtype=np.float32))
+    sigma.assign(np.array([0.7], dtype=np.float32))
     return model
 
 
@@ -2337,6 +2441,7 @@ def test_a_loaded_model_reads_the_window_the_saved_one_read(tmp_path):
     )
 
 
+@pytest.mark.extended
 def test_a_parameter_read_by_several_models_loads_as_one(tmp_path):
     # Read by a Loop body, by a block and by the outer model, the gain (and
     # the kernel of the Fir both use) is one object, written in the file of
@@ -2587,7 +2692,7 @@ def test_keras_export_follows_a_dynamic_rollout(tmp_path):
 def test_an_input_read_directly_and_through_a_window_round_trips(tmp_path):
     ## Read directly x is its newest sample, whatever window the data holds
     x = Input("rt_direct_x", tw=3)
-    taps = Parameter("rt_direct_taps", value=[[1.0], [10.0], [100.0]])
+    taps = Parameter("rt_direct_taps", value=[[1.0], [10.0], [100.0]], tw=3)
     filtered = Fir(features=1, kernel=taps, bias=False)([x])
     model = Modely(
         "rt_direct",
@@ -2633,7 +2738,7 @@ def test_options_given_as_members_save_as_their_strings(tmp_path):
     # Every option enum is a StrEnum: a model declared with its members saves
     # the strings a model declared with the strings saves, and loads back.
     x, g = nn.Input("opt_x", tw=4), nn.Input("opt_g", tw=1)
-    integral = nn.IntegrateStep(method=nn.IntegrationMethod.TRAPEZOIDAL, dt=0.1)(x)
+    integral = nn.IntegrateStep(method=nn.IntegrationMethod.EULER, dt=0.1)(x)
     curve = nn.Interpolation(
         [0.0, 1.0, 2.0], [0.0, 1.0, 4.0], mode=nn.InterpolationMode.POLYNOMIAL
     )(g)
@@ -2649,7 +2754,7 @@ def test_options_given_as_members_save_as_their_strings(tmp_path):
     ).build()
     model.save(tmp_path / "options")
     saved = (tmp_path / "options" / "model.json").read_text()
-    assert '"method": "trapezoidal"' in saved
+    assert '"method": "euler"' in saved
     assert '"mode": "polynomial"' in saved
     for enum in ("IntegrationMethod", "InterpolationMode", "MembershipName"):
         assert enum not in saved
@@ -2726,15 +2831,17 @@ def _cov_local_model():
     )
 
 
-def _cov_ode_step():
-    th, om = nn.Input("cov_ode_th", tw=1), nn.Input("cov_ode_om", tw=1)
-    g = nn.Parameter("cov_ode_g", value=5.0)
-    th1, om1 = nn.Ode(lambda a, b: (b, -g * nn.Sin(a)), [th, om], dt=0.05)
+def _cov_runge_kutta_rollout():
+    th, om = nn.Input("cov_rk_th", tw=1), nn.Input("cov_rk_om", tw=1)
+    g = nn.Parameter("cov_rk_g", value=5.0)
+    method = nn.IntegrationMethod.RUNGE_KUTTA_4
+    th1 = nn.Integrate(dt=0.05, method=method, state=th)(om)
+    om1 = nn.Integrate(dt=0.05, method=method, state=om)(-g * nn.Sin(th))
     return nn.Modely(
-        "cov_ode",
+        "cov_rk",
         inputs=[th, om],
-        outputs=[nn.Output("cov_ode_th1", th1), nn.Output("cov_ode_om1", om1)],
-    )
+        outputs=[nn.Output("cov_rk_th1", th1), nn.Output("cov_rk_om1", om1)],
+    ).loop()
 
 
 def _cov_gradient(kind):
@@ -2793,21 +2900,19 @@ def _cov_loop(kind):
     return pytest.param(build, id=kind)
 
 
-def _cov_ode_loop():
+def _cov_runge_kutta_loop():
     th, om = nn.Input("cov_ol_th", tw=1), nn.Input("cov_ol_om", tw=1)
-    th1, om1 = nn.Ode(lambda a, b: (b, -5.0 * nn.Sin(a)), [th, om], dt=0.05)
+    method = nn.IntegrationMethod.RUNGE_KUTTA_4
+    th1 = nn.Integrate(dt=0.05, method=method, state=th)(om)
+    om1 = nn.Integrate(dt=0.05, method=method, state=om)(-5.0 * nn.Sin(th))
     step = nn.Modely(
         "cov_ol_step",
         inputs=[th, om],
         outputs=[nn.Output("cov_ol_th1", th1), nn.Output("cov_ol_om1", om1)],
-    ).build()
+    )
     t0 = nn.Input("cov_ol_t0", seq=_COVERAGE_STEPS, tw=1)
     o0 = nn.Input("cov_ol_o0", seq=_COVERAGE_STEPS, tw=1)
-    a, b = nn.Loop(
-        f=step,
-        feedback={"cov_ol_th": "cov_ol_th1", "cov_ol_om": "cov_ol_om1"},
-        init={"cov_ol_th": t0, "cov_ol_om": o0},
-    )()
+    a, b = nn.Loop(f=step, init={"cov_ol_th": t0, "cov_ol_om": o0})()
     return nn.Modely(
         "cov_ol",
         inputs=[t0, o0],
@@ -2828,7 +2933,7 @@ def _cov_rollout():
 
 def _cov_rollout_layer_states():
     acc = nn.Input("cov_mls_acc", tw=1)
-    v = nn.Integrate(dt=0.1, method="trapezoidal")(acc)
+    v = nn.Integrate(dt=0.1, method=nn.IntegrationMethod.HEUN)(acc)
     d = nn.Derivative(dt=0.1)(acc)
     f = nn.Fir()(nn.Buffer(tw=3)(acc))
     outputs = [
@@ -2994,12 +3099,12 @@ _ONNX_COVERAGE = [
                 x
             ),
             "integrate_step": lambda x: nn.IntegrateStep(dt=0.1)(1.0, x),
-            "integrate_step_trapezoidal": lambda x: nn.IntegrateStep(
-                method="trapezoidal", dt=0.1
-            )(0.0, 0.0, x),
+            "integrate_step_dt_stream": lambda x: nn.IntegrateStep(
+                dt=nn.TimeSelect(-1)(x)
+            )(0.0, x),
         }.items()
     ),
-    pytest.param(_cov_ode_step, id="cov_ode_rk4_step"),
+    pytest.param(_cov_runge_kutta_rollout, id="cov_runge_kutta_rollout"),
     _cov_gradient("sin"),
     _cov_gradient("tanh"),
     _cov_gradient("order2"),
@@ -3007,7 +3112,7 @@ _ONNX_COVERAGE = [
     _cov_loop("loop_fixed"),
     _cov_loop("loop_last"),
     _cov_loop("loop_dynamic"),
-    pytest.param(_cov_ode_loop, id="cov_ode_in_loop"),
+    pytest.param(_cov_runge_kutta_loop, id="cov_runge_kutta_in_loop"),
     pytest.param(_cov_rollout, id="cov_rollout"),
     pytest.param(
         _cov_rollout_layer_states, id="cov_rollout_integrate_derivative_buffer"
@@ -3066,3 +3171,31 @@ def test_every_block_family_exports_to_onnx_on_this_backend(tmp_path, build, req
             rtol=1e-4,
             atol=1e-4,  # type: ignore[index]
         )
+
+
+def test_a_layer_set_with_numpy_numbers_saves_and_loads(tmp_path):
+    # A NumPy number, as np.max(data) gives, is a number like a float or an
+    # int: kept as one, it saves to JSON.
+    x = nn.Input("numpy_x", dim=1, tw=3)
+    streams = {
+        "clamp": nn.Clamp(min=np.float32(0.0), max=np.float64(0.5))(x),  # type: ignore[arg-type]
+        "relu": nn.ReLU(max_value=np.float32(0.5))(x),  # type: ignore[arg-type]
+        "triangle": nn.Triangular(radius=np.float32(0.5))(x),  # type: ignore[arg-type]
+        "select": nn.TimeSelect(idx=np.int64(-1))(x),  # type: ignore[arg-type]
+        "fir": nn.Fir(features=np.int64(2), kernel="ones", bias=False)(x),  # type: ignore[arg-type]
+        "integral": nn.IntegrateStep(dt=np.float32(0.5))(x),  # type: ignore[arg-type]
+    }
+    model = nn.Modely(
+        "numpy_numbers",
+        inputs=[x],
+        outputs=[nn.Output(f"numpy_{key}", stream) for key, stream in streams.items()],
+    ).build()
+    data = {"numpy_x": np.array([[[0.25], [0.5], [1.0]]], dtype=np.float32)}
+    before = {key: to_numpy(value) for key, value in model(data).items()}
+    np.testing.assert_allclose(before["numpy_clamp"].ravel(), [0.25, 0.5, 0.5])
+    np.testing.assert_allclose(before["numpy_fir"].ravel(), [1.75, 1.75])
+
+    model.save(tmp_path / "numpy_numbers")
+    after = nn.Modely.load(tmp_path / "numpy_numbers").build()(data)
+    for key, value in before.items():
+        np.testing.assert_allclose(to_numpy(after[key]), value)

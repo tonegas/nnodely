@@ -305,7 +305,6 @@ from nnodely.layers.partitions import (
     TimeSelect,
 )
 from nnodely.layers.batchnorm import BatchNorm
-from nnodely.layers.ode import Ode, OdeMethod
 from nnodely.layers.activations import (
     ELU,
     GELU,
@@ -357,6 +356,8 @@ from nnodely.layers.arithmetic import (
     Sum,
     Negative,
 )
+from nnodely import constraints
+from nnodely.constraints import ConstraintMethod
 
 # Public API
 __all__ = [
@@ -373,6 +374,8 @@ __all__ = [
     "Linear",
     "Parameter",
     "Constant",
+    "constraints",
+    "ConstraintMethod",
     "Loop",
     "Buffer",
     "LocalModel",
@@ -405,8 +408,6 @@ __all__ = [
     "SeqReverse",
     "Range",
     "BatchNorm",
-    "Ode",
-    "OdeMethod",
     "ReLU",
     "LeakyReLU",
     "ELU",

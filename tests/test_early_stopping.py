@@ -24,6 +24,7 @@ def _fit():
     return model, data
 
 
+@pytest.mark.extended
 def test_without_early_stopping_every_epoch_runs():
     model, data = _fit()
 
@@ -32,6 +33,7 @@ def test_without_early_stopping_every_epoch_runs():
     assert len(history.losses["loss"]) == 4
 
 
+@pytest.mark.extended
 def test_a_monitored_name_stops_with_keras_early_stopping():
     model, data = _fit()
 
@@ -46,6 +48,7 @@ def test_a_monitored_name_stops_with_keras_early_stopping():
     assert len(history.losses["loss"]) == 3
 
 
+@pytest.mark.extended
 def test_a_minimizer_validation_loss_can_be_monitored():
     model, data = _fit()
 
@@ -65,6 +68,7 @@ def test_a_minimizer_validation_loss_can_be_monitored():
     assert len(history.losses["val_loss_fit"]) == 2
 
 
+@pytest.mark.extended
 def test_a_configuration_builds_keras_early_stopping():
     model, data = _fit()
 
@@ -83,6 +87,7 @@ def test_a_configuration_builds_keras_early_stopping():
     assert len(history.losses["loss"]) == 2
 
 
+@pytest.mark.extended
 def test_a_keras_early_stopping_instance_restores_the_best_weights():
     model, data = _fit()
     weights_per_epoch = []

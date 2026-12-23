@@ -4,6 +4,159 @@ All notable changes to nnodely are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [2.1.0]
+
+### Added
+
+- **Constraints on Parameters**: `Parameter(..., constraint=c)` keeps the
+  value inside a set while the model trains, with the constraints of
+  `nnodely.constraints`. `Interval` and `Positive` bound each value;
+  `Increasing`, `Decreasing`, `Simplex`, `UnitNorm` and `MaxNorm` act along a
+  dim axis, or along all of dim; `Symmetric`, `PositiveDefinite`, `Rotation`
+  (of 2, 3 or 4 axes) and `SpectralNorm` act on matrices, and `Inertia` on
+  inertias held as matrices or as their six values. A constraint acts on the
+  dim axes: every sample of the window and every step of the sequence is a
+  set of its own. `constraint=(low, high)` is `Interval(low, high)`. A
+  constraint of your own is not supported yet. `Rotation(closed_form=...)`
+  computes its determinant and transform written out, by the backend, or by
+  the faster that runs, the default. A model saved with constraints keeps
+  them, and `model.parameters` shows them in a column of their own.
+- **`ConstraintMethod`**, exported by `nnodely` as the other options, says
+  how a constraint keeps the value inside. `PROJECT`, the default, moves a
+  value that left the set back into it after every step of the optimizer.
+  `TRANSFORM` computes the value as `f(z)` of a free variable `z`, always
+  inside the set.
+- **`Parameter.assign(value)`** and `Constant.assign(value)` set the value of
+  a built model, checked against the constraint. With `TRANSFORM` they set
+  the `z` of the value.
+- **`kernel=` and `bias=` of `Fir` and `Linear` take a `Constant`**, a
+  fixed weight that `model.parameters` does not list, **or the values the
+  weight starts from**, a number, a list or an array, made into the
+  Parameter `<layer>_kernel` or `<layer>_bias`, which trains.
+
+### Changed
+
+- **`NNODELY_AI_GUIDE.md`**, the reference for AI coding assistants, moved
+  from the root of the repository into the package, `src/nnodely/`: it is
+  installed with nnodely, next to its code. The README shows how to find it.
+- **`Modely.jit_compile`**, a property, sets how both `train()` and a call
+  on NumPy arrays run, so the two always run the same way. It replaces the
+  `jit_compile` argument of `train()`: write `model.jit_compile = False`
+  before `model.train(data)`. `"auto"`, the default, compiles as Keras
+  decides; `True` compiles with XLA (`torch.compile` on PyTorch); `False`
+  runs op by op on every backend, TensorFlow included, where
+  `train(jit_compile=False)` still traced a graph. The value is not saved.
+- **A call on NumPy arrays runs compiled**, and returns NumPy arrays, no
+  longer tensors. A model of many small operations runs many times faster:
+  the forward dynamics of a 7-joint arm goes from 35 ms to 0.4 ms a call on
+  TensorFlow, from 13 ms to 0.07 ms on JAX. The first call of each shape of
+  the data traces the model. A call on tensors of the backend still runs op
+  by op and returns tensors, with their gradient; with `jit_compile` `True`
+  it raises.
+- **Arrays laid out exactly as their Input**: a call refuses an array with
+  an axis too few or too many, such as one sample without its batch axis,
+  and a value with no shape, such as a list, with a `ValueError` that shows
+  the layout. Keras used to add or drop an axis of size 1, and read one
+  sample as a batch without a word.
+- **`Integrate` integrates a differential equation by an explicit
+  Runge-Kutta method.** `Integrate(dt, method, init, state, hidden)`:
+  `state=x` is the Input the rate reads, `x_next =
+  Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=x)(-1.0 * x)`,
+  one `Integrate` per state, `hidden=False` by default as in
+  `Input.feedback`. A rollout, `model.loop()` or a `Loop`, evaluates the step
+  once per stage of the method, with every input held through the step.
+  `model.loop(seq=1)` trains one step from states read from the data.
+- **`IntegrationMethod`** holds the explicit fixed-step methods of Simulink:
+  `EULER`, `HEUN`, `BOGACKI_SHAMPINE`, `RUNGE_KUTTA_4`, `DORMAND_PRINCE_5`
+  (ode1 to ode5). `IntegrateStep` integrates a window by `EULER` only, and
+  one sample by any of them.
+- **`IntegrateStep(dt, method)`** takes `dt` first, as `Integrate` does, and
+  `dt` is a number or a stream of one sample: an Input read from the data, a
+  Parameter or a Constant.
+- **A rollout refuses integrated states that cannot advance together**, with
+  a `ValueError` that says what to do: a different `dt` in two `Integrate` or
+  `Derivative` of the step, which it used to accept; the result of an
+  `Integrate` of several stages read by anything other than an output; a rate
+  of several stages that reads a state of another method; a `dt` computed
+  from an integrated state. A model of one step, not rolled out, refuses a
+  method of several stages.
+- **`Integrate(substeps=n)`** and `IntegrateStep(substeps=n)` integrate each
+  step of a state in `n` equal parts, each a step of the method of `dt / n`,
+  with the inputs held: a fast equation stays stable at the step of the data.
+- **`Modely.import_keras` no longer reads the `.keras` files of nnodely
+  2.0**: a Parameter or a Constant now writes its shape, sequence, window and
+  dim, where it wrote the sizes of its value alone. Declare the model again
+  and export it with `export_keras`.
+- **Every setting of a layer is checked where the layer is configured**,
+  and a refusal reads `<Layer>: <setting> is <what it must be>, got
+  <value>.`; the checks of `train()`, `loop()`, `export_onnx()`,
+  `DataLoader`, `set_seed()`, the gain of a minimizer and the axis of a
+  constraint read alike. A setting of the wrong type raises `TypeError`,
+  where some raised `ValueError`; a value out of range raises `ValueError`.
+  Code that relied on a conversion now raises:
+  - an integer setting (`features`, `idx`, `axis`, `start`, `end`, `tw`,
+    `substeps`, `poly_order`, `epochs`, `batch_size`, `seed`, ...) takes an
+    `int` or a NumPy integer, never a float, even `2.0`, nor a bool;
+  - a flag (`keep_dim`, `keep_tw`, `shared_kernel`, `center`, `scale`,
+    `normalize`, `vectorized`, `approximate`) takes `True` or `False` only;
+  - a number setting takes a Python or NumPy number, never nan;
+  - `kernel=` and `bias=` take no dict of a Keras configuration: give a
+    Parameter;
+  - the `name` of a layer, an Input, a Parameter or a Constant is a
+    non-empty string without `/`.
+- **The kernel of a `Fir` declares the window of its stream as its `T`**,
+  no longer as an axis of its dim. On `Input("v", dim=3, tw=4)`,
+  `Fir(features=2)` makes the kernel `Shape(S=(), T=4, D=(3, 2))`, where it
+  made `Shape(S=(), T=None, D=(3, 4, 2))`, and its value is laid out
+  `(window, *dim, features)`: reorder values written for the old layout with
+  `np.moveaxis(K, -2, 0)`. A `Parameter` or a `Constant` given as `kernel=`
+  declares the window with `tw`, `Parameter("k", value=K, tw=4)`: one
+  without it raises a `ValueError` that says which `tw` to give. A
+  constraint along an axis of the dim of such a kernel counts the axes
+  without the window. The bias is unchanged.
+- **The save format is version 22, and a file loads only in its own
+  version.** `Modely.load` refuses a file of another version, those of
+  nnodely 2.0 included, with a `ValueError`: declare the model again and
+  save it.
+
+### Removed
+
+- **`Ode` and `OdeMethod`.** Write one `Integrate(..., state=x)` per state:
+  `Ode(lambda th, om: (om, -g * Sin(th)), [th, om], dt=0.05, method="rk4")`
+  is `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=th)(om)`
+  and `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4,
+  state=om)(-g * Sin(th))`, rolled out by `model.loop()` or a `Loop`.
+  `"midpoint"` has no successor: use `HEUN`. Models saved with `Ode` do not
+  load, as no file of an earlier format version does: declare them again.
+- **The trapezoidal and rectangular rules, and `init_rate`.** `"rectangular"`
+  is `EULER`. Models saved with them do not load: declare them again.
+
+### Fixed
+
+- **`EquationLearner`** with a lambda among its functions trains on
+  TensorFlow: the label of the lambda named its layers with `<lambda>`, which
+  a TensorFlow graph refuses. They are now named with `lambda`.
+- **`Fir` and `Linear` accepted any `kernel=` or `bias=`** and failed only
+  at the build, with an error of Keras: a stream, a class, a function or
+  `None`. They raise `TypeError` where the layer is configured, an unknown
+  initializer name `ValueError`. `Linear(kernel=False)` took the bias for the
+  kernel; `kernel=False` raises in both layers, since only the bias can be
+  left out.
+- **Settings read as another value**: `Fir(features=2.5)` made 2 channels,
+  `Select(keep_dim="false")` kept the axis, `BatchNorm(axis=5)` normalized
+  another axis, and `PReLU(shared_axes=-1)` shared the slopes along the
+  wrong axis. A negative `momentum` or `epsilon` of `BatchNorm`, and nan
+  for a number, were taken.
+- **Settings that failed late**: a NumPy number given to `Clamp`, `ReLU`,
+  `Triangular` and the other number settings failed at `save()`; a name
+  with `/` failed at the build; a negative setting of `ReLU` or `LeakyReLU`
+  failed at the call. Each is checked where it is given, and a NumPy number
+  is kept as a Python one, so the model saves.
+- **Errors that named neither the layer nor the setting**: `Softmax(axis=5)`
+  asked to implement `output_shape()`, `PReLU(shared_axes=5)` raised an
+  `IndexError`, `EquationLearner(linear_in=Sigmoid())` an `AttributeError`,
+  and a `LocalModel` factory returning no layer failed when called.
+
 ## [2.0.0]
 
 nnodely 2.0 is a rewrite of the library on **Keras 3**. The same model runs on
@@ -430,9 +583,6 @@ a row of a printed table has the fields of the object it stands for.
   table of the common errors, and link their tutorials. A glossary defines
   the terms. A test runs every example of the reference pages, every guide
   page and the README, and checks what they print.
-- **`NNODELY_AI_GUIDE.md`**, a reference for AI coding assistants, is
-  installed with the package, next to its code. Give it to an assistant to
-  write nnodely code: the README shows how to find it.
 
 - **Options with a fixed set of names are `StrEnum`s**, each in the module
   that uses it and exported by `nnodely`: `IntegrationMethod`

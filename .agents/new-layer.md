@@ -23,9 +23,13 @@ layer rather than starting from scratch:
    `_properties`, which `get_config()` saves); `output_shape()` overridden
    when the shape cannot be probed with a dummy tensor (dynamic axes, a
    changed number of sequence axes); `build_layer()` returns the Impl.
-3. **Validation at call time**: refuse wrong shapes in `output_shape()` or
-   `_weight_shapes()` with a message naming the layer and the fix
-   (`self._needs_window(x)` for layers that need a window).
+3. **Validation**: check every setting in the constructor with the
+   functions of `core/checks.py` (`_checked_int`, `_checked_float`,
+   `_checked_bool`, or `_refuse` for any other), never with a bare `int()`,
+   `float()` or `bool()`, which read a wrong value as another. At call
+   time, refuse wrong shapes in `output_shape()` or `_weight_shapes()` with
+   a message naming the layer and the fix (`self._needs_window(x)` for
+   layers that need a window, `resolve_tensor_axis` for a tensor axis).
 4. **Public API**: import it in `src/nnodely/__init__.py` and add it to
    `__all__`.
 5. **Reference page**: list it in the right `.. autosummary::` block of

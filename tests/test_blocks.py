@@ -1,3 +1,4 @@
+import re
 from nnodely import (
     Input,
     Output,
@@ -12,6 +13,7 @@ from nnodely import (
     Tanh,
     IntegrateStep,
     Integrate,
+    IntegrationMethod,
     Derivative,
     DerivativeStep,
     Loop,
@@ -22,7 +24,7 @@ from nnodely import (
 from nnodely.core.layer import Layer
 from nnodely.layers.arithmetic import Add
 from nnodely.layers.fir import FirImpl
-from nnodely.layers.localmodel import LocalModel
+from nnodely.layers.localmodel import LocalModel, _CellStack
 from nnodely.layers.fuzzify import Fuzzify, Gaussian, Rectangular, Triangular
 from nnodely.core.layer import Identity
 import keras
@@ -410,14 +412,14 @@ def test_fuzzify_with_trainable_centers():
     fir = Fir(
         features=4,
         kernel=Parameter(
-            "fir_kernel", value=[[0.0] * 4, [0.0] * 4, [0.0, 0.5, 1.0, 1.5]]
+            "fir_kernel", value=[[0.0] * 4, [0.0] * 4, [0.0, 0.5, 1.0, 1.5]], tw=3
         ),
         bias=False,
     )(fir_input)
     # 1 center for each sample: minus its last fir_input.
     fir2 = Fir(
         features=1,
-        kernel=Parameter("fir2_kernel", value=[[0.0], [0.0], [-1.0]]),
+        kernel=Parameter("fir2_kernel", value=[[0.0], [0.0], [-1.0]], tw=3),
         bias=False,
     )(fir_input)
     # Bounded by the lowest and the highest of each sample's centers.
@@ -511,6 +513,7 @@ def test_fuzzify_with_trainable_centers():
         )
 
 
+@pytest.mark.extended
 def test_fuzzify_on_moving_centers_matches_fixed_centers():
     # Untrained, centers in a Parameter give what the same numbers give (uneven
     # ones too, on a time window and a dynamic sequence), and so do a lone
@@ -636,7 +639,7 @@ def test_fuzzify_centers_follow_the_gradient():
     # 6: d/dk of ((2 k0 - 2)^2 + (2 k1 - 6)^2) / 2 is (4 k0 - 4, 4 k1 - 12),
     # so an SGD step at lr 0.125 moves the kernel from (0, 1) halfway to (1, 3).
     y, u = Input("fir_step_x", tw=1), Input("fir_step_u", tw=1)
-    kernel = Parameter("fir_step_kernel", value=[[0.0, 1.0]])
+    kernel = Parameter("fir_step_kernel", value=[[0.0, 1.0]], tw=1)
     computed = Fir(features=2, kernel=kernel, bias=False)(u)
     out = Output(
         "fir_step_out", Fuzzify(computed, function=Identity, normalize=False)([y])
@@ -739,11 +742,11 @@ def test_membership_functions_keep_the_shape_of_any_stream():
 
 
 def test_membership_functions_reject_widths_they_cannot_have():
-    with pytest.raises(ValueError, match="must not be negative"):
+    with pytest.raises(ValueError, match="radius is a non-negative number"):
         Triangular(radius=-1.0)
     with pytest.raises(ValueError, match="number or a \\(left, right\\) pair"):
         Rectangular(radius=(1.0, 2.0, 3.0))  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="must be positive"):
+    with pytest.raises(ValueError, match="sigma is a positive number"):
         Gaussian(sigma=0.0)
 
 
@@ -1038,7 +1041,7 @@ def test_placed_memberships_follow_their_centers():
     )
     # The middle center moves to 2: the triangles of 0 and 2 reach each
     # other, 2 away, and the rectangle of 3 starts halfway to 2.
-    centers.param.assign(np.array([0.0, 2.0, 3.0], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([0.0, 2.0, 3.0], dtype=np.float32))
     result = model(values)
     np.testing.assert_allclose(
         to_numpy(result["follow_triangles"])[:, 0], [[0.5, 0.5, 0], [0, 0.5, 0.5]]
@@ -1082,7 +1085,7 @@ def test_membership_widths_take_a_parameter():
         np.testing.assert_allclose(
             to_numpy(result[name]).reshape(np.shape(value)), value, rtol=1e-5
         )
-    radius.param.assign(np.array([0.5, 0.5], dtype=np.float32))  # type: ignore
+    radius.assign(np.array([0.5, 0.5], dtype=np.float32))
     np.testing.assert_allclose(
         to_numpy(model(values)["width_leaning"]).ravel(), [0.0, 0.0]
     )
@@ -1165,6 +1168,7 @@ def test_a_parameter_read_by_rectangles_trains_where_it_is_read_elsewhere():
     np.testing.assert_allclose(radius, [1.0], atol=0.01)
 
 
+@pytest.mark.extended
 def test_membership_widths_of_zero_or_below_give_no_nan():
     # A width at zero or below is held at 1e-7: its set collapses, and
     # neither the memberships nor the gradients become NaN. So do centers
@@ -1187,8 +1191,8 @@ def test_membership_widths_of_zero_or_below_give_no_nan():
     data = DataLoader(model, source={"nan_x": samples})
 
     for width in (0.0, -1.0):
-        radius.param.assign(np.array([width], dtype=np.float32))  # type: ignore
-        sigma.param.assign(np.array([width], dtype=np.float32))  # type: ignore
+        radius.assign(np.array([width], dtype=np.float32))
+        sigma.assign(np.array([width], dtype=np.float32))
         result = model({"nan_x": samples.reshape(-1, 1, 1)})
         assert all(np.isfinite(to_numpy(value)).all() for value in result.values())
         model.train(data, epochs=1, batch_size=3, optimizer="sgd", verbose=False)
@@ -1248,7 +1252,7 @@ def test_fuzzify_plot_draws_the_memberships_as_they_are_now():
     np.testing.assert_allclose(marks, [0.0, 1.0, 2.0])
 
     # By default the outer gap beyond each end is drawn too.
-    centers.param.assign(np.array([0.0, 2.0, 4.0], dtype=np.float32))  # type: ignore
+    centers.assign(np.array([0.0, 2.0, 4.0], dtype=np.float32))
     for layer in (fuzzy, memberships):
         grid, values, marks = _drawn(layer.plot(points=9), 3)
         np.testing.assert_allclose(grid, np.linspace(-2.0, 6.0, 9))
@@ -1319,7 +1323,7 @@ def _fir_factory(kernel, bias, sizes):
         cell = int(np.ravel_multi_index(index, sizes))
         return Fir(
             features=kernel.shape[-1],
-            kernel=Parameter(value=kernel[cell]),
+            kernel=Parameter(value=kernel[cell], tw=kernel.shape[1]),
             bias=Parameter(value=bias[cell]),
         )
 
@@ -1342,7 +1346,7 @@ def test_local_model_matches_explicit_cells():
     cells = [
         Fir(
             features=2,
-            kernel=Parameter(value=kernel[i]),
+            kernel=Parameter(value=kernel[i], tw=4),
             bias=Parameter(value=bias[i]),
         )([x])
         * Select(idx=i)([activation])
@@ -1380,6 +1384,7 @@ def _two_fuzzy_inputs(prefix):
     return x, j, k, activation_j, activation_k, data
 
 
+@pytest.mark.extended
 def test_local_model_multiplies_fuzzifications_row_major():
     # ------- Two fuzzifications with 4 and 5 centers give 20 cells -------
     x, j, k, activation_j, activation_k, data = _two_fuzzy_inputs("product")
@@ -1394,7 +1399,7 @@ def test_local_model_multiplies_fuzzifications_row_major():
     cells = [
         Fir(
             features=2,
-            kernel=Parameter(value=kernel[a * 5 + b]),
+            kernel=Parameter(value=kernel[a * 5 + b], tw=5),
             bias=Parameter(value=bias[a * 5 + b]),
         )([x])
         * Select(idx=a)([activation_j])
@@ -1414,6 +1419,7 @@ def test_local_model_multiplies_fuzzifications_row_major():
     )
 
 
+@pytest.mark.extended
 def test_local_model_per_cell_once_and_vectorized_paths_agree():
     # ------- Per-cell factories and one vectorized call: one model -------
     x, j, k, activation_j, activation_k, data = _two_fuzzy_inputs("paths")
@@ -1434,7 +1440,7 @@ def test_local_model_per_cell_once_and_vectorized_paths_agree():
     vectorized = LocalModel(
         lambda streams: Fir(
             features=20,
-            kernel=Parameter(value=kernel[:, :, 0].T),
+            kernel=Parameter(value=kernel[:, :, 0].T, tw=5),
             bias=Parameter(value=bias[:, 0]),
         )(streams),
         output_function=lambda streams: Tanh()(streams),
@@ -1445,7 +1451,7 @@ def test_local_model_per_cell_once_and_vectorized_paths_agree():
     vectorized_layer = LocalModel(
         Fir(
             features=20,
-            kernel=Parameter(value=kernel[:, :, 0].T),
+            kernel=Parameter(value=kernel[:, :, 0].T, tw=5),
             bias=Parameter(value=bias[:, 0]),
         ),
         output_function=Tanh(),
@@ -1480,13 +1486,13 @@ def test_local_model_vectorized_fir_on_vector_cells():
         Fuzzify(centers=[0.0, 1.0], function=Triangular)([h]),
     ]
     rng = np.random.default_rng(7)
-    kernel = rng.normal(size=(2, 4, 6)).astype(np.float32)  # (*dim, window, N)
+    kernel = rng.normal(size=(4, 2, 6)).astype(np.float32)  # (window, *dim, N)
     bias = rng.normal(size=(2, 6)).astype(np.float32)
 
     vectorized = LocalModel(
         Fir(
             features=6,
-            kernel=Parameter(value=kernel),
+            kernel=Parameter(value=kernel, tw=4),
             bias=Parameter(value=bias),
         ),
         output_function=Tanh(),
@@ -1497,7 +1503,7 @@ def test_local_model_vectorized_fir_on_vector_cells():
     per_cell = LocalModel(
         lambda index: Fir(
             features=1,
-            kernel=Parameter(value=kernel[..., 2 * index[0] + index[1], None]),
+            kernel=Parameter(value=kernel[..., 2 * index[0] + index[1], None], tw=4),
             bias=Parameter(value=bias[:, 2 * index[0] + index[1], None]),
         ),
         output_function=Tanh(),
@@ -1635,7 +1641,7 @@ def test_local_model_scalar_input_one_fuzzy_function_by_hand():
     gains = [1.0, 10.0, 100.0]
     y = LocalModel(
         lambda index: Fir(
-            features=1, kernel=Parameter(value=[[gains[index[0]]]]), bias=False
+            features=1, kernel=Parameter(value=[[gains[index[0]]]], tw=1), bias=False
         ),
         name="hand_local",
     )([x], [mu])
@@ -1672,7 +1678,9 @@ def test_local_model_matrix_input_two_fuzzy_functions_by_hand():
     Y = LocalModel(
         lambda index: Fir(
             features=1,
-            kernel=Parameter(value=np.full((2, 2, 1, 1), index[0] * 2 + index[1] + 1)),
+            kernel=Parameter(
+                value=np.full((1, 2, 2, 1), index[0] * 2 + index[1] + 1), tw=1
+            ),
             bias=False,
         ),
         name="matrix_hand_local",
@@ -1821,6 +1829,48 @@ def test_local_model_rejects_mismatched_inputs():
         LocalModel(name="sequence_local")([x], [sequence_activation])
 
 
+def test_local_model_broadcasts_a_shared_input_to_every_cell():
+    # ------- The same value in every cell is one edge, not a copy per cell -------
+    x = Input("broadcast_x", dim=2, tw=3)
+    g = Input("broadcast_g", tw=1)
+    mu = Fuzzify(centers=[0.0, 1.0, 2.0], function=Triangular)(g)
+    shared = [
+        LocalModel(name="broadcast_none"),
+        LocalModel(Sin(), name="broadcast_sin"),
+        # Each weighted cell, taken from the broadcast, scaled by its own factor.
+        LocalModel(
+            Sin(),
+            output_function=lambda index: lambda streams: streams[0] * (index[0] + 1.0),
+            name="broadcast_scaled",
+        ),
+    ]
+    # A factory gives each cell a layer of its own: stacked, one edge per cell.
+    per_cell = LocalModel(lambda index: Sin(), name="broadcast_per_cell")
+    outputs = [Output(local.name, local(x, mu)) for local in [*shared, per_cell]]
+    model = Modely("broadcast", inputs=[x, g], outputs=outputs).build()
+
+    for local in [*shared, per_cell]:
+        assert local._model is not None
+        stack = next(n for n in local._model._order if isinstance(n, _CellStack))
+        assert len(stack._preds) == (3 if local is per_cell else 1)
+
+    # Within the centers the memberships add up to 1: the result is the cell.
+    # With the factors 1, 2, 3 of the cells it is (1 + g) times the cell.
+    data = {
+        "broadcast_x": np.linspace(-2.0, 2.0, 24, dtype=np.float32).reshape(4, 3, 2),
+        "broadcast_g": np.linspace(0.2, 1.8, 4, dtype=np.float32).reshape(4, 1, 1),
+    }
+    result = model(data)
+    expected = {
+        "broadcast_none": data["broadcast_x"],
+        "broadcast_sin": np.sin(data["broadcast_x"]),
+        "broadcast_scaled": (1.0 + data["broadcast_g"]) * np.sin(data["broadcast_x"]),
+        "broadcast_per_cell": np.sin(data["broadcast_x"]),
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(to_numpy(result[name]), value, rtol=1e-5, atol=1e-6)
+
+
 def test_equation_learner_composes_symbolic_functions_and_multiple_inputs():
     x = Input("equation_x", tw=1)
     y = Input("equation_y", tw=1)
@@ -1861,6 +1911,17 @@ def test_equation_learner_composes_symbolic_functions_and_multiple_inputs():
     assert equation._model is not None
     internal_types = {type(node).__name__ for node in equation._model._order}
     assert {"Linear", "Select", "Multiply", "Sin", "Concatenate"} <= internal_types
+
+
+def test_equation_learner_names_a_lambda_as_tensorflow_graphs_accept():
+    # TensorFlow refuses "<lambda>" as the name of a layer in a graph, as
+    # training runs it.
+    equation = EquationLearner(functions=[lambda a: a * a], name="squares")
+    equation(Input("squares_x", tw=1))
+    assert equation._model is not None
+    names = [node.name for node in equation._model._order]
+    assert "squares_lambda_arg0" in names
+    assert all(re.fullmatch(r"[A-Za-z0-9_.\\/>-]*", name) for name in names)
 
 
 def test_equation_learner_supports_layer_classes_and_basis_output():
@@ -1913,11 +1974,11 @@ def test_equation_learner_rejects_invalid_configuration():
     with pytest.raises(TypeError, match="must be callable"):
         EquationLearner([3.0])
 
-    with pytest.raises(ValueError, match="zero or positive"):
+    with pytest.raises(ValueError, match="a non-negative number"):
         EquationLearner(["sin"], threshold=-0.1)
 
     learner = EquationLearner(["sin"])
-    with pytest.raises(ValueError, match="zero or positive"):
+    with pytest.raises(ValueError, match="a non-negative number"):
         learner.threshold = -1.0
     assert learner.threshold is None
 
@@ -1948,6 +2009,7 @@ def test_equation_learner_rejects_invalid_calls():
         EquationLearner(["sin"])(Input("invalid_eql_m", dim=(2, 2), tw=1))
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize(
     "name, function",
     [
@@ -2234,9 +2296,10 @@ def _integrate_model(name, seq=None, dim=1, **kwargs):
     return Modely(name, inputs=[rate], outputs=[out]).loop(seq=seq).build()
 
 
-@pytest.mark.parametrize("solver", ["euler", "rectangular", "trapezoidal"])
+@pytest.mark.parametrize("solver", ["euler", "runge_kutta_4"])
 def test_integrate_matches_integrate_step_over_the_same_samples(solver):
-    # Step by step or along a time window, the same rule on the same samples.
+    # Step by step or along a time window, the same rule on the same samples:
+    # a rate given at each step keeps its value over the stages of a method.
     samples = np.array([1.0, -2.0, 4.0, 0.5, 3.0], dtype=np.float32)
     horizon = _integrate_model(f"along_{solver}", method=solver, dt=0.1, init=0.7)
     w = Input(f"window_{solver}", tw=5)
@@ -2246,7 +2309,7 @@ def test_integrate_matches_integrate_step_over_the_same_samples(solver):
         outputs=[
             Output(
                 f"window_{solver}_out",
-                IntegrateStep(method=solver, dt=0.1)(0.7, w),
+                IntegrateStep(dt=0.1)(0.7, w),
             )
         ],
     ).build()
@@ -2363,19 +2426,25 @@ def test_integrate_each_feature_of_a_vector_rate():
 
 
 def test_integrate_twice_from_acceleration_to_position():
-    # Constant acceleration: the trapezoid of a linear velocity is exact, once
-    # each starts from the rate it had before the first step.
+    # Constant acceleration: the position is a parabola, which Runge-Kutta 4
+    # follows exactly when the velocity it integrates moves over the stages;
+    # the Euler rule lags it by the velocity gained in a step.
     dt, steps, a, v0, x0 = 0.1, 20, 2.0, 1.0, 3.0
     acc = Input("acc", tw=1)
-    vel = Integrate(method="trapezoidal", dt=dt, init=v0, init_rate=a)(acc)
-    pos = Integrate(method="trapezoidal", dt=dt, init=x0, init_rate=v0)(vel)
-    # Without the rate before the first step, it was zero: at rest.
-    rest = Integrate(method="trapezoidal", dt=dt, init=v0)(acc)
+    vel, pos = Input("vel_state", tw=1), Input("pos_state", tw=1)
+    rk4 = IntegrationMethod.RUNGE_KUTTA_4
+    vel_next = Integrate(dt=dt, method=rk4, state=vel, hidden=True, init=v0)(acc)
+    pos_next = Integrate(dt=dt, method=rk4, state=pos, hidden=True, init=x0)(vel)
+    euler = Integrate(dt=dt, init=x0)(Integrate(dt=dt, init=v0)(acc))
     model = (
         Modely(
             "kinematics",
             inputs=[acc],
-            outputs=[Output("vel", vel), Output("pos", pos), Output("rest", rest)],
+            outputs=[
+                Output("vel", vel_next),
+                Output("pos", pos_next),
+                Output("euler", euler),
+            ],
         )
         .loop()
         .build()
@@ -2386,9 +2455,10 @@ def test_integrate_twice_from_acceleration_to_position():
     np.testing.assert_allclose(to_numpy(result["vel"]).ravel(), v0 + a * t, rtol=1e-5)
     expected = x0 + v0 * t + a * t**2 / 2
     np.testing.assert_allclose(to_numpy(result["pos"]).ravel(), expected, rtol=1e-5)
-    # The first trapezoid averages a with zero: half the step behind.
+    # Integrating the velocity at the end of each step, Euler is ahead by
+    # a * dt / 2 at every step.
     np.testing.assert_allclose(
-        to_numpy(result["rest"]).ravel(), v0 + a * t - a * dt / 2, rtol=1e-5
+        to_numpy(result["euler"]).ravel(), expected + a * dt * t / 2, rtol=1e-5
     )
 
 
@@ -2423,7 +2493,10 @@ def test_integrate_is_trained_through():
 def test_integrate_round_trips_through_save_and_the_keras_file(tmp_path):
     import keras
 
+    # A state the rate reads, integrated by the stages of Heun's method,
+    # which the rollout keeps through save and export.
     rate, start = Input("saved_rate", tw=1), Input("saved_init", tw=1)
+    state = Input("saved_state", tw=1)
     model = (
         Modely(
             "saved_integrator",
@@ -2431,7 +2504,13 @@ def test_integrate_round_trips_through_save_and_the_keras_file(tmp_path):
             outputs=[
                 Output(
                     "saved_out",
-                    Integrate(method="trapezoidal", dt=0.2, init=start)(rate),
+                    Integrate(
+                        dt=0.2,
+                        method=IntegrationMethod.HEUN,
+                        state=state,
+                        hidden=True,
+                        init=start,
+                    )(rate - state),
                 )
             ],
         )
@@ -2468,7 +2547,8 @@ def test_integrate_a_rate_from_a_layer_with_parameter_weights(layer):
     # rate = 2u + 1 on [1, 2, 3, 4] is [3, 5, 7, 9]; Euler with dt = 1 sums it.
     name = f"prate_{layer.__name__.lower()}"
     u = Input(f"{name}_u", tw=1)
-    gain = Parameter(f"{name}_gain", value=[2.0])
+    # The kernel of a Fir runs along the window of u, of one sample.
+    gain = Parameter(f"{name}_gain", value=[2.0], tw=1 if layer is Fir else None)
     offset = Parameter(f"{name}_offset", value=[1.0])
     rate = layer(features=1, kernel=gain, bias=offset)(u)
     model = (
@@ -2560,26 +2640,36 @@ def test_integrate_rejects_what_it_cannot_integrate():
         Integrate(dt=0.1, init=Input("wide_init", dim=3, tw=1))(rate)
     with pytest.raises(ValueError, match="init has the sequence"):
         Integrate(dt=0.1, init=Input("seq_init", dim=2, seq=4, tw=1))(rate)
-    # The rate before the first step is read by the trapezoid alone.
-    with pytest.raises(ValueError, match="only the trapezoidal method"):
-        Integrate(dt=0.1, init_rate=1.0)
-    with pytest.raises(ValueError, match="init_rate has dim"):
+    # A state given to integrate: declared unless hidden, one sample for a
+    # method of several stages, integrated once.
+    with pytest.raises(ValueError, match="only a hidden state takes an init"):
+        Integrate(dt=0.1, state=Input("declared_state", tw=1), init=1.0)
+    with pytest.raises(ValueError, match="hidden=True needs state="):
+        Integrate(dt=0.1, hidden=True)
+    with pytest.raises(TypeError, match="state must be the Input the rate reads"):
+        Integrate(dt=0.1, state=rate + 1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="evaluates the rate inside the step"):
         Integrate(
-            method="trapezoidal",
             dt=0.1,
-            init_rate=Input("wide_rate", dim=3, tw=1),
-        )(rate)
+            method=IntegrationMethod.HEUN,
+            state=Input("windowed_state", tw=3),
+        )
+    with pytest.raises(ValueError, match="no window"):
+        Integrate(dt=0.1, state=Input("bare_state"))
+    once = Integrate(dt=0.1, state=Input("once_state", dim=2, tw=1))
+    once(rate)
+    with pytest.raises(ValueError, match="integrates its state 'once_state' once"):
+        once(rate)
 
 
 def test_an_integration_method_is_a_member_or_its_string():
     # A member of IntegrationMethod is its string: the model, the config it
     # saves and the errors are the same whichever is given.
-    from nnodely import IntegrationMethod
 
     rate = Input("im_rate", tw=4)
-    by_name = IntegrateStep(method="trapezoidal", dt=0.1)
-    by_member = IntegrateStep(method=IntegrationMethod.TRAPEZOIDAL, dt=0.1)
-    assert by_name._method is by_member._method is IntegrationMethod.TRAPEZOIDAL
+    by_name = IntegrateStep(method="euler", dt=0.1)
+    by_member = IntegrateStep(method=IntegrationMethod.EULER, dt=0.1)
+    assert by_name._method is by_member._method is IntegrationMethod.EULER
     assert type(by_member.get_config()["method"]) is str
     model = Modely(
         "im_model",
@@ -2593,10 +2683,13 @@ def test_an_integration_method_is_a_member_or_its_string():
     np.testing.assert_array_equal(
         to_numpy(result["im_name"]), to_numpy(result["im_member"])
     )
-    stepwise = Integrate(dt=0.1, method=IntegrationMethod.TRAPEZOIDAL, init_rate=0.0)
-    assert "method='trapezoidal'" in repr(stepwise)
+    stepwise = Integrate(dt=0.1, method="heun")
+    assert stepwise._method is IntegrationMethod.HEUN
+    assert "method='heun'" in repr(stepwise)
     with pytest.raises(
-        ValueError, match=r"one of \['euler', 'rectangular', 'trapezoidal'\]"
+        ValueError,
+        match=r"one of \['bogacki_shampine', 'dormand_prince_5', 'euler', 'heun', "
+        r"'runge_kutta_4'\]",
     ):
         IntegrateStep(method="rk4")
 
@@ -2945,7 +3038,8 @@ def test_derivative_of_a_signal_from_a_layer_with_parameter_weights(layer):
     # the differences are [3, 2, 4, 6].
     name = f"dlayer_{layer.__name__.lower()}"
     u = Input(f"{name}_u", tw=1)
-    gain = Parameter(f"{name}_gain", value=[2.0])
+    # The kernel of a Fir runs along the window of u, of one sample.
+    gain = Parameter(f"{name}_gain", value=[2.0], tw=1 if layer is Fir else None)
     offset = Parameter(f"{name}_offset", value=[1.0])
     signal = layer(features=1, kernel=gain, bias=offset)(u)
     model = (
@@ -3116,7 +3210,7 @@ def test_derivative_rejects_what_it_cannot_differentiate():
         Derivative(dt=0.1)(Input("dno_window"))
     with pytest.raises(ValueError, match="one sample per step"):
         Derivative(dt=0.1)(Input("dwindowed", tw=3))
-    with pytest.raises(TypeError, match="init must be a Stream"):
+    with pytest.raises(TypeError, match="init is a stream, a number or None"):
         Derivative(dt=0.1, init="zero")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="poly_order"):
         Derivative(dt=0.1, poly_order=0)

@@ -165,10 +165,11 @@ These are boundaries, protected by rule 2. They stay strings on purpose:
 - Class and operation registries for serialization, and a user's Keras layer
   class known by its registered name (`KerasFunction`).
 - Option values. A closed set of names is a `StrEnum` of the module that
-  uses it (`IntegrationMethod` in `layers/calculus.py`, `OdeMethod`,
+  uses it (`IntegrationMethod` in `layers/calculus.py`,
   `InterpolationMode`, `MembershipName`, `EquationFunction`, `OnShort`),
   exported by `nnodely`. Its members are the strings, so a caller passes
-  either, and configs, messages and tables hold `member.value`. Open sets stay plain strings: initializer, optimizer and
+  either, and configs, reprs, messages and tables hold `member.value`;
+  examples may write either form. Open sets stay plain strings: initializer, optimizer and
   loss names (Keras's), the `keras.ops` names of the arithmetic Impls. So
   does a word among numbers: `seq="dyn"`, `seq_length="full"`,
   `weights="all"`.

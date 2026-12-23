@@ -50,13 +50,13 @@ def test_different_seeds_change_keras_initialization():
 
 @pytest.mark.parametrize("seed", [True, 1.5, "42", None])
 def test_set_seed_rejects_non_integer_values(seed):
-    with pytest.raises(TypeError, match="seed must be an integer"):
+    with pytest.raises(TypeError, match=r"seed is an integer from 0 to 2\*\*32 - 1"):
         nnodely.set_seed(seed)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("seed", [-1, 2**32])
 def test_set_seed_rejects_values_outside_common_backend_range(seed):
-    with pytest.raises(ValueError, match=r"between 0 and 2\*\*32 - 1"):
+    with pytest.raises(ValueError, match=r"seed is an integer from 0 to 2\*\*32 - 1"):
         nnodely.set_seed(seed)
 
 

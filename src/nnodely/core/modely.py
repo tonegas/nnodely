@@ -4,7 +4,9 @@ import warnings
 from collections.abc import Mapping
 from typing import Any, Callable, Literal, cast
 
+from nnodely import constraints
 from nnodely.core import export, validation
+from nnodely.core.checks import _checked_bool, _checked_float, _checked_int
 from nnodely.core.dag import (
     _free_name,
     _toposort,
@@ -49,6 +51,7 @@ from nnodely.core.dataloader import DataLoader
 import numpy as np
 
 from nnodely.layers.output import Output, Outputs
+from nnodely.layers.calculus import IntegrateStep, _evaluations
 from nnodely.layers.input import Input, Inputs
 from nnodely.core.layer import Layer, _claim_keras_name, _refuse_uncalled
 
@@ -72,6 +75,9 @@ class Modely:
         The same, one array per input, in the order of ``inputs``.
     ``model(array)``
         The same, for a model with one input.
+    ``model.jit_compile = False``
+        Trains and runs the model op by op; ``True`` compiles it, ``"auto"``
+        lets Keras decide: see :attr:`jit_compile`.
     ``model({"x": stream})``, ``model([stream_1, stream_2])``, ``model(stream)``
         Uses the model as a block of a larger graph: returns its outputs as
         streams.
@@ -79,15 +85,22 @@ class Modely:
         Returns the model of the rollout of a model declared one step at a
         time, over the steps of the data or ``n`` steps: see :meth:`loop`.
 
-    A model is declared once, on streams. Objectives, called minimizers in the
-    method names (:meth:`minimize`, :attr:`minimizers`,
-    :meth:`minimizers[name].remove() <nnodely.core.minimizer.Minimizer.remove>`), are registered next. :meth:`build` then
-    creates the Keras model. A :class:`DataLoader` made for the built model
-    feeds :meth:`train` and :meth:`validate`.
+    Steps:
 
-    Called on arrays, a built model runs: every array has its batch axis
-    first. Called on streams, the model is a block: its outputs become streams
-    of the graph that calls it, and its weights are shared with it.
+    1. declare the model on streams;
+    2. add objectives (:attr:`minimizers`) with :meth:`minimize`, then
+       :meth:`build` it;
+    3. :meth:`train` and :meth:`validate` it on a :class:`DataLoader`.
+
+    A call on:
+
+    1. streams makes the model a block of the calling graph, weights shared;
+    2. NumPy arrays returns NumPy arrays, compiled as :attr:`jit_compile`
+       says;
+    3. backend tensors returns tensors, op by op, gradient kept.
+
+    Arrays and tensors are laid out as their Input:
+    ``(batch, *seq, tw, *dim)``.
 
     Parameters
     ----------
@@ -113,27 +126,37 @@ class Modely:
 
     Returns
     -------
-    dict of str to tensor, Stream or list of Stream
-        Called on arrays: ``{output name: tensor}``, a tensor of the active
-        backend for every declared output. Its shape is ``(batch, *S, T,
-        *D)`` for an output of ``Shape(S, T, D)``: 4 samples of an output of
-        ``Shape(S=(), T=1, D=(1,))`` give ``(4, 1, 1)``. Convert it with
-        ``keras.ops.convert_to_numpy``. Called on streams: the output stream
-        of a model with one output, else the list of them, in the order of
-        ``outputs``.
+    dict of str to array, Stream or list of Stream
+        Called on:
+
+        1. arrays: ``{output name: value}`` for every output, float32, NumPy
+           or tensors as the inputs. An output of ``Shape(S, T, D)`` is laid
+           out ``(batch, *S, T, *D)``: 4 samples of
+           ``Shape(S=(), T=1, D=(1,))`` give ``(4, 1, 1)``;
+        2. streams: the output stream, or the list of them in the order of
+           ``outputs``.
 
     Raises
     ------
     ValueError
-        If the outputs read an Input that is not among ``inputs`` ("which are
-        not among its inputs: declare them there"), or if ``inputs`` holds a
-        hidden state ("declares the hidden states") or an Input the outputs
-        do not read ("which its outputs do not read"). If the model is called on
-        arrays before :meth:`build` ("Model is not built"), or without an
-        input it reads ("which are missing from the data"). If a list holds
-        one value too many or too few ("takes one value for each"). If a
-        block is given a stream of another shape ("takes a stream of that
-        shape").
+        If:
+
+        1. the outputs read an Input not in ``inputs`` ("which are not among
+           its inputs: declare them there");
+        2. ``inputs`` holds a hidden state ("declares the hidden states") or
+           an Input the outputs do not read ("which its outputs do not
+           read");
+        3. arrays are given before :meth:`build` ("Model is not built"), or
+           without an input the model reads ("which are missing from the
+           data");
+        4. a list holds a value too many or too few ("takes one value for
+           each");
+        5. a block is given a stream of another shape ("takes a stream of
+           that shape");
+        6. a value is no array, or not laid out as its Input ("takes
+           shape");
+        7. a tensor is given while :attr:`jit_compile` is ``True`` ("set
+           model.jit_compile = False").
     TypeError
         If the model is called on something else than a dict, a list, an
         array or a stream ("is called with a dict keyed by Input or input
@@ -234,6 +257,20 @@ class Modely:
     >>> sorted(diff({"u": np.ones((1, 1, 1)), "v": np.ones((1, 1, 1))}))
     ['d']
 
+    :attr:`jit_compile` sets how training and calls run. On NumPy arrays
+    every value gives NumPy arrays, of the same values:
+
+    >>> data = {"x": np.array([[[1.0], [2.0]]])}
+    >>> double.jit_compile = False  # op by op
+    >>> double(data)["y"].ravel().tolist()
+    [2.0, 4.0]
+    >>> double.jit_compile = "auto"
+
+    A tensor of the backend runs op by op, and gives tensors:
+
+    >>> keras.ops.is_tensor(double({"x": keras.ops.ones((1, 2, 1))})["y"])
+    True
+
     Applications
     ------------
     The next position of a mass, from its last positions and the force, as a
@@ -252,7 +289,7 @@ class Modely:
     ----------------------
     A block computes inside a larger model what it computes alone:
 
-    >>> k = Parameter("k", value=[[3.0]])
+    >>> k = Parameter("k", value=[[3.0]], tw=1)
     >>> gain = Modely("gain", inputs=[u], outputs=[Output("g", Fir(kernel=k, bias=False)(u))])
     >>> w = Input("w", tw=1)
     >>> outer = Modely("outer", inputs=[w], outputs=[Output("o", gain(w))]).build()
@@ -265,15 +302,15 @@ class Modely:
     Possible Issues
     ---------------
     The arrays need their batch axis. ``loader[0]`` is one sample without
-    it, so the window of 2 samples is read as a batch of 2. A model whose
-    layers accept that shape runs silently and gives a wrong result. Add the
-    batch axis:
+    it, and is refused. Add the batch axis:
 
     >>> sample = loader[0]
     >>> sample["x"].shape
     (2, 1)
-    >>> keras.ops.convert_to_numpy(double(sample)["y"]).shape  # wrong: 2 samples
-    (2, 1, 1)
+    >>> double(sample)
+    Traceback (most recent call last):
+        ...
+    ValueError: Model 'double': input 'x' takes shape (batch, 2, 1), got (2, 1). For one sample, add the batch axis: value[None].
     >>> batched = {key: value[None] for key, value in loader[0].items()}
     >>> keras.ops.convert_to_numpy(double(batched)["y"])
     array([[[2.],
@@ -286,6 +323,18 @@ class Modely:
         ...
     ValueError: Model is not built. Call build() before calling it.
 
+    With ``jit_compile`` True, a call takes NumPy arrays only: its results
+    are NumPy, cut from the gradient of a tensor. Run it op by op:
+
+    >>> double.jit_compile = True
+    >>> double({"x": keras.ops.ones((1, 2, 1))})
+    Traceback (most recent call last):
+        ...
+    ValueError: Model 'double': jit_compile=True takes NumPy arrays, got a tensor. Pass NumPy arrays, or set model.jit_compile = False.
+    >>> double.jit_compile = False
+    >>> keras.ops.is_tensor(double({"x": keras.ops.ones((1, 2, 1))})["y"])
+    True
+
     Every Input the outputs read is declared among ``inputs``:
 
     >>> Modely("partial", inputs=[u], outputs=[Output("s", u + v)])
@@ -294,6 +343,10 @@ class Modely:
     ValueError: Model 'partial' reads the Inputs ['v'], which are not among its inputs: declare them there...
 
     .. versionadded:: 2.0
+
+    .. versionchanged:: 2.1
+       A call on NumPy arrays runs as :attr:`jit_compile` says, and returns
+       NumPy arrays. Every array is laid out exactly as its Input.
     """
 
     name: str
@@ -377,7 +430,11 @@ class Modely:
         self._keras_inference_model = (
             None  # Keras model of the declared outputs only, without minimizers
         )
+        self._jit_compile: str | bool = "auto"  # see the jit_compile property
         self._inference_inputs = []  # List of Input nodes the declared outputs read (no minimizer-only input)
+        # The IntegrateSteps of the built graph that integrate by a method of
+        # several stages, which only a rollout evaluates.
+        self._staged: list[str] = []
         # Inputs the data may leave out: they read zeros.
         self._optional_inputs: set[Input] = set()
         # Set by build(): the key every Input and output has in the Keras
@@ -427,6 +484,12 @@ class Modely:
         the Inputs themselves, two of one name are told apart. A key that
         names no input the model reads, such as a target or another column,
         is ignored.
+
+        On arrays, every array is laid out exactly ``(batch, *seq, tw,
+        *dim)`` as its Input. NumPy arrays run as :attr:`jit_compile` says,
+        and the outputs are NumPy arrays. A tensor of the backend among the
+        inputs runs op by op, and the outputs are tensors, whose gradient
+        reaches the inputs.
         """
         if isinstance(inputs, Node) or hasattr(inputs, "shape"):
             # A stream or an array alone: the value of the one input.
@@ -546,7 +609,8 @@ class Modely:
 
     def _call_tensor(self, inputs: dict[Input, Any]) -> Any:
         """The model run on arrays, ``{Input: array}``: its declared
-        outputs, without minimizers, ``{output name: tensor}``.
+        outputs, without minimizers, ``{output name: value}``, as
+        :meth:`__call__` says.
 
         Every Input is handed to Keras under the key it was built with, and
         every output returned under its name now: an Input or an output
@@ -556,6 +620,7 @@ class Modely:
         # a minimizer reads, such as a target, is neither needed nor passed on.
         if self._keras_inference_model is None:
             raise ValueError("Model is not built. Call build() before calling it.")
+        self._check_one_step()
         read = [(self._original(node), node.name) for node in self._inference_inputs]
         given = [(node, key) for node, key in read if node in inputs]
         left_out = [(node, key) for node, key in read if node not in inputs]
@@ -569,6 +634,30 @@ class Modely:
                 f"Model {self.name!r} reads the inputs {missing}, which are "
                 "missing from the data it was called with."
             )
+        tensors = False
+        for node, _ in given:
+            value = inputs[node]
+            tensors = tensors or keras.ops.is_tensor(value)
+            # Exactly this layout: Keras would add or drop an axis of size 1,
+            # read one sample as a batch, and a compiled TensorFlow call met
+            # with another number of axes fails to trace.
+            shape = getattr(value, "shape", None)
+            if shape is None or not _same_sizes(tuple(shape)[1:], node.shape.tuple):
+                sizes = ", ".join(
+                    "any" if size is None else str(size) for size in node.shape.tuple
+                )
+                got = type(value).__name__ if shape is None else tuple(shape)
+                raise ValueError(
+                    f"Model {self.name!r}: input {node.name!r} takes shape "
+                    f"(batch, {sizes}), got {got}. For one sample, add the "
+                    "batch axis: value[None]."
+                )
+        if tensors and self._jit_compile is True:
+            raise ValueError(
+                f"Model {self.name!r}: jit_compile=True takes NumPy arrays, "
+                "got a tensor. Pass NumPy arrays, or set "
+                "model.jit_compile = False."
+            )
         # An optional input left out reads zeros, one step of a dynamic
         # sequence: a rollout of loop() starts from the first step of it alone.
         batch = np.shape(inputs[given[0][0]])[0]
@@ -578,7 +667,11 @@ class Modely:
                 (batch, *(1 if size is None else size for size in node.shape.tuple)),
                 np.float32,
             )
-        results = self._keras_inference_model(arrays)
+        # NumPy arrays run as the setter of jit_compile set the Keras model,
+        # and come back as NumPy arrays; tensors run op by op, gradient kept.
+        model = self._keras_inference_model
+        with constraints._running(compiled=not tensors and model.jit_compile):
+            results = model(arrays) if tensors else model.predict_on_batch(arrays)
         names = [output.name for output in self._outputs]
         twins = sorted({name for name in names if names.count(name) > 1})
         if twins:
@@ -628,6 +721,19 @@ class Modely:
             raise ValueError(
                 f"Model {self.name!r} was built before some of its names "
                 f"changed - {', '.join(renamed)}: build it again to use them."
+            )
+
+    def _check_one_step(self) -> None:
+        """Refuse to run the model one step at a time, without a rollout,
+        while it integrates by a method of several stages, or in substeps:
+        only the rollout evaluates its stages."""
+        if self._staged:
+            raise ValueError(
+                f"Model {self.name!r} integrates {self._staged} by a method of "
+                "several stages, or in substeps, which needs the stages of a "
+                "rollout: run the model rolled out, model.loop() or a Loop "
+                "(model.loop(seq=1) for one step from states read from the "
+                "data), or integrate by method='euler' without substeps."
             )
 
     def _check_block_input(self, node: Input, stream) -> None:
@@ -718,12 +824,15 @@ class Modely:
         ------
         ValueError
             If the model reads no fed-back Input ("reads no fed-back Input").
-            If ``seq`` is not a positive int or None ("seq is a positive
-            int"). If an input has no window ("declare it with tw=1"). If the
-            stream a hidden state is fed back with reads an Input the model
-            does not declare ("without declaring them"). If a declared
-            fed-back Input also gets an initial value from the call of a
-            block ("is among the inputs").
+            If ``seq`` is below 1 ("seq of loop() is a positive integer"). If
+            an input has no window ("declare it with tw=1"). If the stream a
+            hidden state is fed back with reads an Input the model does not
+            declare ("without declaring them"). If a declared fed-back Input
+            also gets an initial value from the call of a block ("is among
+            the inputs").
+        TypeError
+            If ``seq`` is neither an integer nor None ("seq of loop() is a
+            positive integer").
 
         See Also
         --------
@@ -870,12 +979,13 @@ class Modely:
         """
         from nnodely.layers.loop import Loop, _Step
 
-        if seq is not None and (
-            isinstance(seq, bool) or not isinstance(seq, int) or seq < 1
-        ):
-            raise ValueError(
-                f"Model {self.name!r}: the seq of loop() is a positive int, or "
-                f"None for the length of the data, got {seq!r}."
+        if seq is not None:
+            _checked_int(
+                f"Model {self.name!r}",
+                "the seq of loop()",
+                seq,
+                minimum=1,
+                what="a positive integer, or None for the length of the data",
             )
 
         # This model is the step; the one Loop feeds back every Input it
@@ -955,6 +1065,69 @@ class Modely:
         return model
 
     @property
+    def jit_compile(self) -> str | bool:
+        """How :meth:`train` and a call on NumPy arrays run: ``"auto"``,
+        ``True`` or ``False``, ``"auto"`` by default.
+
+        - ``"auto"``: compiled as Keras decides. A graph on TensorFlow, with
+          XLA only on a GPU; XLA on JAX; op by op on PyTorch;
+        - ``True``: compiled with XLA, with ``torch.compile`` on PyTorch;
+        - ``False``: op by op on every backend. Slower, but an error points
+          at the operation that raised it.
+
+        Training and a call read the same value, so they run the same way. A
+        compiled call traces or compiles the model the first time it meets a
+        shape of the data, and runs fast on the next calls of that shape. A
+        call on tensors of the backend runs op by op whatever the value, and
+        keeps their gradient: with ``True`` it raises. The value is not saved:
+        a loaded model starts from ``"auto"``.
+
+        See Also
+        --------
+        Modely.train : Train the model on its objectives.
+
+        Basic Examples
+        --------------
+        >>> import numpy as np
+        >>> from nnodely import Input, Modely, Output
+        >>> x = Input("x", tw=1)
+        >>> model = Modely("m", inputs=[x], outputs=[Output("y", 2.0 * x)]).build()
+        >>> model.jit_compile
+        'auto'
+        >>> model.jit_compile = False  # op by op, to debug
+        >>> model({"x": np.ones((1, 1, 1))})["y"]
+        array([[[2.]]], dtype=float32)
+
+        Possible Issues
+        ---------------
+        >>> model.jit_compile = "fast"
+        Traceback (most recent call last):
+            ...
+        ValueError: jit_compile is 'auto', True or False, got 'fast'...
+
+        .. versionadded:: 2.1
+        """
+        return self._jit_compile
+
+    @jit_compile.setter
+    def jit_compile(self, value: str | bool) -> None:
+        # 1 == True: compared by value, 1 and 0 would pass.
+        if value != "auto" and not isinstance(value, bool):
+            raise ValueError(
+                f"jit_compile is 'auto', True or False, got {value!r}: 'auto' "
+                "lets Keras decide, True compiles, False runs op by op."
+            )
+        self._jit_compile = value
+        model = self._keras_inference_model
+        if model is not None:
+            # As train() compiles its model: None lets Keras resolve "auto",
+            # run_eagerly runs False op by op on TensorFlow too, and the
+            # predict function traced for the former value is dropped.
+            model.jit_compile = None if value == "auto" else value
+            model.run_eagerly = value is False
+            model.predict_function = None
+
+    @property
     def built(self):
         """Whether :meth:`build` has created the Keras model, ``True`` or
         ``False``.
@@ -1029,7 +1202,6 @@ class Modely:
 
         Basic Examples
         --------------
-        >>> import keras
         >>> from nnodely import Constant, Input, Modely, Output, Parameter
         >>> x = Input("x", tw=1)
         >>> p = Parameter("p", value=[3.0])
@@ -1042,12 +1214,12 @@ class Modely:
         A new build keeps the weights; ``keep_weights=False`` starts them
         again from their declared value:
 
-        >>> _ = p.param.assign([7.0])
+        >>> _ = p.assign(7.0)
         >>> model = model.build()
-        >>> keras.ops.convert_to_numpy(p.param)
+        >>> p.value
         array([7.], dtype=float32)
         >>> model = model.build(keep_weights=False)
-        >>> keras.ops.convert_to_numpy(p.param)
+        >>> p.value
         array([3.], dtype=float32)
 
         Possible Issues
@@ -1177,9 +1349,17 @@ class Modely:
             **{id(node): node.name for node in self._outputs},
         }
         self._train_inputs = train_inputs
+        self._staged = sorted(
+            {
+                node.name
+                for node in flat_order
+                if isinstance(node, IntegrateStep) and _evaluations(node) > 1
+            }
+        )
         self._keras_model = model
         self._inference_inputs = inference_inputs
         self._keras_inference_model = inference_model
+        self.jit_compile = self._jit_compile  # set on the new Keras model
 
         if not keep_weights:
             # In place, so every model computing with them (a block built on
@@ -1359,7 +1539,8 @@ class Modely:
         ValueError
             If ``name`` is not a non-empty string ("A minimizer name is a
             non-empty string"). If ``loss`` is unknown ("Unknown or invalid Keras loss"). If ``gain``
-            is negative or not finite ("must be finite and not negative").
+            is negative or not finite ("gain is a finite non-negative
+            number").
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
@@ -1545,9 +1726,10 @@ class Modely:
         ``KeyError``.
 
         The table gives the name, ``seq``, ``tw`` and ``dim`` of each, its
-        number of values, and whether training changes it. When the models it
-        calls have Parameters, a ``model`` column tells whose each is, and the
-        rows of each model stand together, between rules. A Parameter is
+        number of values, and whether training changes it. A ``constraint``
+        column shows the constraint of each, when one has a constraint. When
+        the models it calls have Parameters, a ``model`` column tells whose
+        each is, and the rows of each model stand together, between rules. A Parameter is
         listed with the first model whose graph reaches it. The
         last row totals the values of all the Parameters and of the trainable
         ones.
@@ -1565,15 +1747,15 @@ class Modely:
         >>> y = Fir(name="fir")(x) * Parameter("gain", value=[2.0])
         >>> model = Modely("filter", inputs=[x], outputs=[Output("y", y)])
         >>> print(model.parameters)
-        ┏━━━━━┳━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
-        ┃ idx ┃ parameter  ┃ seq ┃ tw ┃ dim    ┃ values ┃ trainable ┃
-        ┡━━━━━╇━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
-        │ 0   │ fir_kernel │ ()  │ -  │ (2, 1) │ 2      │ yes       │
-        │ 1   │ fir_bias   │ ()  │ -  │ (1,)   │ 1      │ yes       │
-        │ 2   │ gain       │ ()  │ -  │ (1,)   │ 1      │ yes       │
-        ├─────┼────────────┼─────┼────┼────────┼────────┼───────────┤
-        │     │ total      │     │    │        │ 4      │ 4         │
-        └─────┴────────────┴─────┴────┴────────┴────────┴───────────┘
+        ┏━━━━━┳━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
+        ┃ idx ┃ parameter  ┃ seq ┃ tw ┃ dim  ┃ values ┃ trainable ┃
+        ┡━━━━━╇━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
+        │ 0   │ fir_kernel │ ()  │ 2  │ (1,) │ 2      │ yes       │
+        │ 1   │ fir_bias   │ ()  │ -  │ (1,) │ 1      │ yes       │
+        │ 2   │ gain       │ ()  │ -  │ (1,) │ 1      │ yes       │
+        ├─────┼────────────┼─────┼────┼──────┼────────┼───────────┤
+        │     │ total      │     │    │      │ 4      │ 4         │
+        └─────┴────────────┴─────┴────┴──────┴────────┴───────────┘
 
         Scope
         -----
@@ -2394,6 +2576,7 @@ class Modely:
         """
         if self._keras_model is not None:
             self._check_names_built()
+            self._check_one_step()
         return validation.validate(self, val_data, verbose=verbose)
 
     def _training_arrays(self, data: DataLoader) -> tuple[dict, np.ndarray | None]:
@@ -2428,7 +2611,6 @@ class Modely:
         shuffle: bool = True,
         optimizer_kwargs: dict[str, Any] | None = None,
         verbose: bool = True,
-        jit_compile: str | bool = "auto",
     ):
         r"""Train the built model on its objectives, and return the losses of
         every epoch.
@@ -2437,7 +2619,8 @@ class Modely:
         batches of ``batch_size``, and updates the trainable Parameters. Each
         call continues from the current weights. The defaults train 10 epochs
         with a batch of 1 sample: one update per sample, slow on any real
-        dataset. Pass ``epochs`` and ``batch_size``.
+        dataset. Pass ``epochs`` and ``batch_size``. The training step is
+        compiled or not as :attr:`jit_compile` says.
 
         Parameters
         ----------
@@ -2485,16 +2668,6 @@ class Modely:
             ``True`` prints the progress: a table of the losses of every
             objective, train and val, a row per sampled epoch (at most 20),
             then the training time. ``False`` prints nothing.
-        jit_compile : str or bool, default "auto"
-            Whether the training step is compiled, as
-            ``keras.Model.compile`` takes it:
-
-            - ``"auto"``: Keras decides. JAX compiles with XLA; TensorFlow
-              compiles with XLA only on a GPU; PyTorch runs eagerly;
-            - ``True``: compiled with XLA on TensorFlow and JAX, with
-              ``torch.compile`` on PyTorch;
-            - ``False``: not compiled, the step runs op by op. Slower, but
-              an error points at the operation that raised it.
 
         Returns
         -------
@@ -2517,17 +2690,18 @@ class Modely:
         ValueError
             If the model has no objective ("No minimizers defined. Call
             minimize() before train()"), or is not built ("Call build()
-            before training"). If ``epochs`` or ``batch_size`` is not a
-            positive integer, or ``lr`` is negative. If the data is empty, or
-            lacks an Input the model reads ("which the data does not hold").
-            If the optimizer name is unknown ("The supported optimizers
-            are"), or ``optimizer_kwargs`` holds ``"learning_rate"``. If early
-            stopping monitors a quantity training does not log ("which
-            training does not log"). If
-            ``jit_compile`` is not ``"auto"``, ``True`` or ``False``.
+            before training"). If ``epochs`` or ``batch_size`` is below 1,
+            or ``lr`` is negative ("lr is a non-negative number"). If the
+            data is empty, or lacks an Input the model reads ("which the data
+            does not hold"). If the optimizer name is unknown ("The supported
+            optimizers are"), or ``optimizer_kwargs`` holds
+            ``"learning_rate"``. If early stopping monitors a quantity
+            training does not log ("which training does not log").
         TypeError
-            If ``train_data`` is not a :class:`DataLoader`, ``shuffle`` or
-            ``verbose`` is not a bool, or ``early_stopping`` has another type.
+            If ``train_data`` is not a :class:`DataLoader`, ``epochs`` or
+            ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
+            ``verbose`` not ``True`` or ``False``, or ``early_stopping`` has
+            another type.
 
         See Also
         --------
@@ -2638,21 +2812,11 @@ class Modely:
         """
         if not self._minimizers:
             raise ValueError("No minimizers defined. Call minimize() before train().")
-        for argument, value in (("epochs", epochs), ("batch_size", batch_size)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{argument} is a positive integer, got {value!r}.")
-        if not isinstance(lr, (int, float)) or isinstance(lr, bool) or lr < 0:
-            raise ValueError(f"lr is a non-negative number, got {lr!r}.")
-        if not isinstance(shuffle, bool):
-            raise TypeError(f"shuffle is True or False, got {shuffle!r}.")
-        if not isinstance(verbose, bool):
-            raise TypeError(f"verbose is True or False, got {verbose!r}.")
-        if jit_compile not in ("auto", True, False):
-            raise ValueError(
-                f"jit_compile is 'auto', True or False, got {jit_compile!r}: "
-                "'auto' lets Keras decide, True compiles the training step, "
-                "False runs it op by op."
-            )
+        epochs = _checked_int("", "epochs", epochs, minimum=1)
+        batch_size = _checked_int("", "batch_size", batch_size, minimum=1)
+        lr = _checked_float("", "lr", lr, minimum=0)
+        shuffle = _checked_bool("", "shuffle", shuffle)
+        verbose = _checked_bool("", "verbose", verbose)
         if not hasattr(train_data, "as_dict"):
             raise TypeError(
                 f"train_data is a DataLoader, got {type(train_data).__name__}: "
@@ -2667,6 +2831,7 @@ class Modely:
         if not self._keras_model:
             raise ValueError("Model is not built. Call build() before training.")
         self._check_names_built()
+        self._check_one_step()
 
         resolved_optimizer = _resolve_optimizer(optimizer, lr, optimizer_kwargs)
         logged = [
@@ -2690,27 +2855,37 @@ class Modely:
             validation_data = val_x if val_mask is None else (val_x, val_mask)
 
         # Keras types jit_compile as a str, but takes True and False as well.
+        # Without run_eagerly, TensorFlow traces the step into a graph even
+        # when jit_compile is False.
         self._keras_model.compile(
             optimizer=resolved_optimizer,
-            jit_compile=jit_compile,  # pyright: ignore[reportArgumentType]
+            jit_compile=self._jit_compile,  # pyright: ignore[reportArgumentType]
+            run_eagerly=self._jit_compile is False,
         )
-        history = self._keras_model.fit(
-            x=x_data,
-            y=mask,
-            epochs=epochs,
-            batch_size=batch_size,
-            shuffle=shuffle,
-            verbose=0,  # type: ignore
-            callbacks=[
-                *(
-                    [_LossTable(epochs, [m["name"] for m in self._minimizers])]
-                    if verbose
-                    else []
-                ),
-                *([stopper] if stopper is not None else []),
-            ],
-            validation_data=validation_data,
-        )
+        with constraints._running(compiled=self._keras_model.jit_compile):
+            history = self._keras_model.fit(
+                x=x_data,
+                y=mask,
+                epochs=epochs,
+                batch_size=batch_size,
+                shuffle=shuffle,
+                verbose=0,  # type: ignore
+                callbacks=[
+                    *(
+                        [_LossTable(epochs, [m["name"] for m in self._minimizers])]
+                        if verbose
+                        else []
+                    ),
+                    *([stopper] if stopper is not None else []),
+                ],
+                validation_data=validation_data,
+            )
+        if resolved_optimizer.use_ema:
+            # Keras writes the moving average into the variables at the end
+            # of fit, after the last projection: project it as well.
+            for variable in self._keras_model.trainable_variables:
+                if variable.constraint is not None:
+                    variable.assign(variable.constraint(variable))
 
         return TrainResult(
             model=self.name,
@@ -2773,7 +2948,7 @@ class Modely:
         >>> outer = outer.build()
         >>> flat = outer.flatten().build()
         >>> sample = {"u": np.array([[[3.0]]])}
-        >>> _ = outer.parameters["b"].param.assign([5.0])
+        >>> _ = outer.parameters["b"].assign(5.0)
         >>> keras.ops.convert_to_numpy(outer(sample)["z"]), keras.ops.convert_to_numpy(flat(sample)["z"])
         (array([[[16.]]], dtype=float32), array([[[16.]]], dtype=float32))
 
@@ -2994,6 +3169,10 @@ class Modely:
         FileNotFoundError
             If the folder holds no ``model.json`` ("Could not find nnodely
             model configuration").
+        ValueError
+            If the folder was saved in another format version, by another
+            release of nnodely ("this nnodely reads version 22 only").
+            Declare the model again and save it.
 
         See Also
         --------
@@ -3019,7 +3198,7 @@ class Modely:
         >>> x = Input("x", tw=1)
         >>> b = Parameter("b", value=[1.0])
         >>> model = Modely("offset", inputs=[x], outputs=[Output("y", x + b)]).build()
-        >>> _ = b.param.assign([5.0])
+        >>> _ = b.assign(5.0)
         >>> model.save("offset_model")
         >>> loaded = Modely.load("offset_model")
         >>> loaded.built
@@ -3045,6 +3224,9 @@ class Modely:
         0
 
         .. versionadded:: 2.0
+
+        .. versionchanged:: 2.1
+           Only a file of the current format version loads.
         """
         return ModelSerializer.load(path, weights=weights)
 
@@ -3114,8 +3296,8 @@ class Modely:
         it as a ``keras.Model``.
 
         The Keras model takes a dict ``{input name: array}``, every array with
-        its batch axis, and returns ``{output name: tensor}``, as the model
-        did.
+        its batch axis, and returns ``{output name: tensor}``: the outputs of
+        the model, called op by op.
 
         Parameters
         ----------
@@ -3182,9 +3364,9 @@ class Modely:
             The name of the file. ``None`` names it after the model. The
             suffix ``.onnx`` is added when missing.
         batch_size : int, default 1
-            The number of samples the file computes at once, a positive int.
+            The number of samples the file computes at once, a positive integer.
         seq : int or None, default None
-            The length of every sequence of dynamic length, a positive int.
+            The length of every sequence of dynamic length, a positive integer.
             Needed when the model reads one, unused otherwise.
         opset_version : int or None, default None
             The version of the ONNX operator set the file declares. A runtime
@@ -3198,9 +3380,12 @@ class Modely:
         ------
         ValueError
             If the model is not built ("Call build() before export_onnx()").
-            If ``batch_size`` or ``seq`` is not a positive int ("is a
-            positive int"). If the model reads a sequence of dynamic length
-            and ``seq`` is None ("give its length").
+            If ``batch_size`` or ``seq`` is below 1 ("is a positive integer").
+            If the model reads a sequence of dynamic length and ``seq`` is
+            None ("give its length").
+        TypeError
+            If ``batch_size`` or ``seq`` is not an integer ("is a positive
+            integer").
         ImportError
             If the converter of the backend is missing, nnodely installed
             without its backend extra ("comes with the backend").

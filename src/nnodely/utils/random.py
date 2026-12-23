@@ -6,6 +6,8 @@ import random
 import keras
 import numpy as np
 
+from nnodely.core.checks import _checked_int, _refuse
+
 
 _SEED_ENVIRONMENT_VARIABLE = "NNODELY_SEED"
 _seed: int | None = None
@@ -41,10 +43,10 @@ def set_seed(seed: int) -> None:
     Raises
     ------
     TypeError
-        If ``seed`` is not an int ("seed must be an integer"). A bool is
-        refused too.
+        If ``seed`` is not an integer ("seed is an integer from 0 to
+        2**32 - 1"). A bool is refused too.
     ValueError
-        If ``seed`` is out of range ("seed must be between 0 and
+        If ``seed`` is out of range ("seed is an integer from 0 to
         2**32 - 1"), or if ``NNODELY_SEED`` holds no integer when nnodely
         is imported.
 
@@ -82,14 +84,14 @@ def set_seed(seed: int) -> None:
     >>> set_seed(1.5)
     Traceback (most recent call last):
         ...
-    TypeError: seed must be an integer, got float.
+    TypeError: seed is an integer from 0 to 2**32 - 1, got 1.5.
 
     .. versionadded:: 2.0
     """
-    if not isinstance(seed, int) or isinstance(seed, bool):
-        raise TypeError(f"seed must be an integer, got {type(seed).__name__}.")
-    if seed < 0 or seed > 2**32 - 1:
-        raise ValueError("seed must be between 0 and 2**32 - 1.")
+    what = "an integer from 0 to 2**32 - 1"
+    seed = _checked_int("", "seed", seed, minimum=0, what=what)
+    if seed > 2**32 - 1:
+        _refuse(ValueError, "", "seed", what, seed)
 
     global _seed
     _seed = seed

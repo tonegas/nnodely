@@ -520,7 +520,7 @@ def test_loop_dynamic_length():
 def test_loop_window_feedback():
     # A feedback input with a time window is closed by shifting the window.
     x = Input("window_x", dim=1, tw=3)
-    ones = Parameter("window_taps", value=np.ones(3))
+    ones = Parameter("window_taps", value=np.ones(3), tw=3)
     taps = Fir(features=1, kernel=ones, bias=False)([x])
     body_output = Output("window_next", taps)
     body = Modely("window_body", inputs=[x], outputs=[body_output])
@@ -565,7 +565,7 @@ def test_loop_feedback_is_one_past_sample():
 
     # The window of a fed-back input ends at its current sample.
     x = Input("future_x", dim=1, tw=(3, 1))
-    taps = Parameter("future_taps", value=np.ones(4))
+    taps = Parameter("future_taps", value=np.ones(4), tw=4)
     body_output = Output("future_next", Fir(features=1, kernel=taps, bias=False)([x]))
     body = Modely("future_body", inputs=[x], outputs=[body_output]).build()
     with pytest.raises(ValueError, match="1 future samples"):
@@ -691,6 +691,7 @@ def test_loop_constant_initial_batched():
     )
 
 
+@pytest.mark.extended
 def test_loop_with_batchnorm_train():
     # A BatchNorm in the body updates its moving statistics at every rollout
     # step while training, also on JAX, where the rollout runs through scan.
@@ -812,8 +813,7 @@ def test_a_parameter_is_one_weight_for_a_loop_body_and_the_outer_model():
     )
 
     # Assigned once, the gain changes inside the loop and outside alike.
-    assert g.param is not None
-    g.param.assign([3.0])  # g has no tw: its value is (1,)
+    g.assign([3.0])  # g has no tw: its value is (1,)
     result = model({"shared_seed": seed_values})
     np.testing.assert_allclose(
         to_numpy(result["shared_loop"]).ravel(), [3.0, 9.0, 27.0]
@@ -1007,7 +1007,7 @@ def test_buffer():
     x = Input("buffer_x", dim=1, tw=1)
     u = Input("buffer_u", dim=1, tw=3)
 
-    fir_w = Parameter("fir_w", value=np.ones(3, dtype=np.float32))
+    fir_w = Parameter("fir_w", value=np.ones(3, dtype=np.float32), tw=3)
     out = Output("buffer_next", x + Fir(features=1, kernel=fir_w, bias=False)([u]))
     body = Modely("buffer_body", inputs=[x, u], outputs=[out]).build()
 
@@ -1059,6 +1059,7 @@ def test_buffer():
     )
 
 
+@pytest.mark.slow
 def test_a_loop_never_takes_another_object_for_a_node_of_its_step():
     # The step keys the copies it makes by id. When the body is the model
     # itself, the copies were dropped: an object made later could be given

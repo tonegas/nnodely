@@ -4,6 +4,8 @@ from typing import Callable
 
 import keras
 
+from nnodely.core.checks import _refuse
+
 #: The tensor axis of the batch.
 BATCH_AXIS = 0
 
@@ -35,6 +37,24 @@ def resolve_axis(axis: int, rank: int, owner: str, kind: str) -> int:
     return resolved
 
 
+def resolve_tensor_axis(axis: int, stream, owner: str, label: str = "axis") -> int:
+    """``axis`` of the tensor of ``stream``, counted with the batch axis as 0,
+    a negative one from the last; the batch axis, or one out of bounds, is an
+    error of ``owner``."""
+    rank = stream.shape.rank
+    resolved = axis + rank + 1 if axis < 0 else axis
+    if not 1 <= resolved <= rank:
+        _refuse(
+            ValueError,
+            owner,
+            label,
+            f"an axis of {stream.name!r}, {stream.shape}: 1 to {rank}, counted "
+            f"with the batch axis as 0, or -{rank} to -1 from the last",
+            axis,
+        )
+    return resolved
+
+
 class Shape:
     """The sizes of the axes of a stream, batch aside.
 
@@ -57,7 +77,7 @@ class Shape:
             isinstance(tw, bool) or not isinstance(tw, int) or tw < 1
         ):
             raise TypeError(
-                f"tw is the length of the window, a positive int or None, got "
+                f"tw is the length of the window, a positive integer or None, got "
                 f"{tw!r}; the axes outside the window are seq."
             )
         self.tw = None if tw is None else int(tw)

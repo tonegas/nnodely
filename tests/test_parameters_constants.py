@@ -1,3 +1,4 @@
+import keras
 import numpy as np
 import pytest
 from conftest import to_numpy
@@ -555,9 +556,9 @@ def _trainable_ids(model):
 
 def test_freeze_and_unfreeze_a_parameter_or_a_whole_model():
     x = Input("freeze_x", dim=(2, 3), tw=2)
-    # A Fir kernel is laid out (*dim, window, features), as its values are.
-    a = Parameter("freeze_a", value=np.array([0.5] * 12).reshape(2, 3, 2))
-    b = Parameter("freeze_b", dim=(2, 3, 2))
+    # A Fir kernel is laid out (window, *dim, features), as its values are.
+    a = Parameter("freeze_a", value=np.array([0.5] * 12).reshape(2, 2, 3), tw=2)
+    b = Parameter("freeze_b", tw=2, dim=(2, 3))
     fir1 = Fir(features=1, kernel=a, bias=False)([x])
     fir2 = Fir(features=1, kernel=b, bias=False)([x])
     model = Modely(
@@ -809,9 +810,9 @@ def test_the_trainable_flag_is_saved_with_the_model(tmp_path):
 
 def test_model_parameters_lists_every_parameter_and_prints_a_table():
     x = Input("table_x", dim=(2, 3), tw=2)
-    # A Fir kernel is laid out (*dim, window, features), as its values are.
-    a = Parameter("a", value=np.full((2, 3, 2), 0.5))
-    b = Parameter("b", dim=(2, 3, 2)).freeze()
+    # A Fir kernel is laid out (window, *dim, features), as its values are.
+    a = Parameter("a", value=np.full((2, 2, 3), 0.5), tw=2)
+    b = Parameter("b", tw=2, dim=(2, 3)).freeze()
     c = Parameter("c", value=np.ones(4), tw=4)
     fir1 = Fir(features=1, kernel=a, bias=False)([x])
     fir2 = Fir(features=1, kernel=b, bias=False)([x])
@@ -835,8 +836,8 @@ def test_model_parameters_lists_every_parameter_and_prints_a_table():
             "┏━━━━━┳━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓",
             "┃ idx ┃ parameter  ┃ seq ┃ tw ┃ dim       ┃ values ┃ trainable ┃",
             "┡━━━━━╇━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩",
-            "│ 0   │ a          │ ()  │ -  │ (2, 3, 2) │ 12     │ yes       │",
-            "│ 1   │ b          │ ()  │ -  │ (2, 3, 2) │ 12     │ no        │",
+            "│ 0   │ a          │ ()  │ 2  │ (2, 3)    │ 12     │ yes       │",
+            "│ 1   │ b          │ ()  │ 2  │ (2, 3)    │ 12     │ no        │",
             "│ 2   │ lin_kernel │ ()  │ -  │ (2, 3, 2) │ 12     │ yes       │",
             "│ 3   │ lin_bias   │ ()  │ -  │ (2,)      │ 2      │ yes       │",
             "│ 4   │ c          │ ()  │ 4  │ (1,)      │ 4      │ yes       │",
@@ -848,8 +849,8 @@ def test_model_parameters_lists_every_parameter_and_prints_a_table():
     )
     # The same items, with the index and the name they are picked by.
     assert repr(model.parameters).splitlines()[1:4] == [
-        "  [0] 'a':          Parameter(name='a', shape=Shape(S=(), T=None, D=(2, 3, 2))),",
-        "  [1] 'b':          Parameter(name='b', shape=Shape(S=(), T=None, D=(2, 3, 2))),",
+        "  [0] 'a':          Parameter(name='a', shape=Shape(S=(), T=2, D=(2, 3))),",
+        "  [1] 'b':          Parameter(name='b', shape=Shape(S=(), T=2, D=(2, 3))),",
         "  [2] 'lin_kernel': Parameter(name='lin_kernel', shape=Shape(S=(), T=None, D=(2, 3, 2))),",
     ]
 
@@ -924,7 +925,7 @@ def test_the_weights_a_layer_makes_are_parameters_drawn_one_piece_at_a_time():
     assert all(type(p) is Parameter for p in kernels.values())
 
     fir_kernel = to_numpy(kernels["draw_fir_kernel"].param)
-    assert fir_kernel.shape == (40, 5, 1)
+    assert fir_kernel.shape == (5, 40, 1)
     limit = _glorot_limit(5, 1)
     assert np.abs(fir_kernel).max() <= limit
     assert np.abs(fir_kernel).max() > 0.9 * limit  # the whole tensor: 0.16
@@ -937,8 +938,10 @@ def test_the_weights_a_layer_makes_are_parameters_drawn_one_piece_at_a_time():
 
 
 def test_a_parameter_given_draw_is_drawn_as_a_layer_draws_its_weights():
-    k = Parameter("drawn_k", dim=(40, 5, 1), initializer="glorot_uniform", draw=(5, 1))
-    whole = Parameter("whole_k", dim=(40, 5, 1), initializer="glorot_uniform")
+    k = Parameter(
+        "drawn_k", tw=5, dim=(40, 1), initializer="glorot_uniform", draw=(5, 1)
+    )
+    whole = Parameter("whole_k", tw=5, dim=(40, 1), initializer="glorot_uniform")
     x = Input("drawn_x", dim=40, tw=5)
     model = Modely(
         "drawn_model",
@@ -955,6 +958,28 @@ def test_a_parameter_given_draw_is_drawn_as_a_layer_draws_its_weights():
     assert np.abs(to_numpy(whole.param)).max() < 0.5
 
 
+@pytest.mark.parametrize("draw", [(4,), (5, 2), (2, 3, 4)])
+def test_variance_scaling_draws_every_slice_at_the_scale_of_its_own_fans(draw):
+    from nnodely.utils.utils import _per_slice_initializer
+
+    # Drawn in one go, yet within the limit of one slice, which they reach.
+    fans = {(4,): (4, 4), (5, 2): (5, 2), (2, 3, 4): (6, 8)}[draw]
+    initialize = _per_slice_initializer("glorot_uniform", draw)
+    drawn = np.abs(to_numpy(initialize((300, *draw), dtype="float32")))
+    assert 0.99 * _glorot_limit(*fans) < drawn.max() <= _glorot_limit(*fans)
+
+
+def test_an_initializer_that_reads_the_shape_draws_each_slice_with_its_own_seed():
+    from nnodely.utils.utils import _per_slice_initializer
+
+    # Orthogonal reads the shape it fills, so it draws one slice at a time.
+    initialize = _per_slice_initializer(keras.initializers.Orthogonal(seed=3), (5, 2))
+    drawn = to_numpy(initialize((4, 5, 2), dtype="float32"))
+    for index in range(4):
+        alone = keras.initializers.Orthogonal(seed=3 + index)((5, 2), dtype="float32")
+        np.testing.assert_array_equal(drawn[index], to_numpy(alone))
+
+
 def test_draw_must_tile_the_value_and_is_ignored_by_a_given_value():
     with pytest.raises(ValueError, match="divide the 6 values"):
         Parameter("bad_draw", dim=(2, 3), draw=(4,))
@@ -965,7 +990,9 @@ def test_draw_must_tile_the_value_and_is_ignored_by_a_given_value():
 
 
 def test_draw_is_saved_with_the_parameter(tmp_path):
-    k = Parameter("saved_k", dim=(4, 3, 1), initializer="glorot_uniform", draw=(3, 1))
+    k = Parameter(
+        "saved_k", tw=3, dim=(4, 1), initializer="glorot_uniform", draw=(3, 1)
+    )
     x = Input("saved_x", dim=4, tw=3)
     model = Modely(
         "saved_draw", inputs=[x], outputs=[Output("y", Fir(kernel=k)(x))]
@@ -1042,5 +1069,41 @@ def test_any_layer_can_declare_weights_held_by_parameters():
     np.testing.assert_allclose(to_numpy(result["yc"]), [[[2.0, 3.0]]])
     model.freeze("sc_scale")
     assert not model.parameters["sc_scale"].trainable
-    with pytest.raises(ValueError, match="scale must have the shape"):
+    with pytest.raises(ValueError, match="scale is a weight of Shape"):
         scale(Input("scale_c", dim=3, tw=1))
+
+
+def _built_with(*values):
+    x = Input("x", tw=1)
+    out = x
+    for value in values:
+        out = out * value
+    Modely("assign_model", inputs=[x], outputs=[Output("y", out)]).build()
+    return values
+
+
+def test_assign_sets_the_value_of_a_built_parameter_or_constant():
+    p, c = _built_with(
+        Parameter("p", value=np.zeros((1, 2, 3)), tw=1, dim=(2, 3)),
+        Constant("c", value=1.0),
+    )
+    assert p.assign(np.arange(6.0).reshape(1, 2, 3)) is p
+    np.testing.assert_allclose(p.value, [[[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]])
+    # A list of as many numbers fills the value in its order.
+    p.assign([5.0, 4.0, 3.0, 2.0, 1.0, 0.0])
+    np.testing.assert_allclose(p.value, [[[5.0, 4.0, 3.0], [2.0, 1.0, 0.0]]])
+    c.assign(2.0)
+    np.testing.assert_allclose(c.value, [2.0])
+
+
+def test_assign_refuses_a_value_of_another_layout():
+    (p,) = _built_with(Parameter("p", value=np.zeros((1, 2, 3)), tw=1, dim=(2, 3)))
+    with pytest.raises(ValueError, match=r"shape error, a value of shape \(1, 3, 2\)"):
+        p.assign(np.zeros((1, 3, 2)))
+    with pytest.raises(ValueError, match="the 6 values as a list"):
+        p.assign([1.0, 2.0])
+
+
+def test_assign_needs_a_built_model():
+    with pytest.raises(ValueError, match="build it first"):
+        Parameter("p", value=1.0).assign(2.0)

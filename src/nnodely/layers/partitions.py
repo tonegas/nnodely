@@ -1,5 +1,6 @@
 import keras
 
+from nnodely.core.checks import _checked_bool, _checked_int
 from nnodely.core.layer import Layer
 from nnodely.core.shape import _is_scalar, expand_to_rank, resolve_axis, slice_axis
 from nnodely.core.stream import Stream
@@ -101,6 +102,10 @@ class Select(Layer):
         If ``idx`` is outside the axis ("idx 4 out of bounds for dim axis 0, of
         size 4"), or if ``axis`` is not a dim axis of ``x`` ("axis 1 out of
         bounds for dim rank 1").
+    TypeError
+        If ``idx`` or ``axis`` is not an integer, or ``keep_dim`` not
+        ``True`` or ``False``, where the layer is configured ("idx is an
+        integer").
 
     See Also
     --------
@@ -195,9 +200,9 @@ class Select(Layer):
     def __init__(
         self, idx: int, axis: int = 0, keep_dim: bool = False, name: str | None = None
     ):
-        self._idx = int(idx)
-        self._axis = int(axis)
-        self._keep_dim = bool(keep_dim)
+        self._idx = _checked_int("Select", "idx", idx)
+        self._axis = _checked_int("Select", "axis", axis)
+        self._keep_dim = _checked_bool("Select", "keep_dim", keep_dim)
         super().__init__(
             name=name, idx=self._idx, axis=self._axis, keep_dim=self._keep_dim
         )
@@ -307,7 +312,8 @@ class Range(Layer):
         If the range is empty, reversed or beyond the axis ("invalid range [2,
         0) for dim size 4"), or if ``axis`` is not a dim axis of ``x``.
     TypeError
-        If a bound is ``None`` ("int() argument must be ...").
+        If a bound or ``axis`` is not an integer, ``None`` included, where the
+        layer is configured ("start is an integer").
 
     See Also
     --------
@@ -399,9 +405,9 @@ class Range(Layer):
     """
 
     def __init__(self, start: int, end: int, axis: int = 0, name: str | None = None):
-        self._start = int(start)
-        self._end = int(end)
-        self._axis = int(axis)
+        self._start = _checked_int("Range", "start", start)
+        self._end = _checked_int("Range", "end", end)
+        self._axis = _checked_int("Range", "axis", axis)
         super().__init__(name=name, start=self._start, end=self._end, axis=self._axis)
 
     def build_layer(self):
@@ -484,6 +490,9 @@ class TimeSelect(Layer):
         If ``x`` has no window ("TimeSelect acts on the window of its stream,
         and 'x' has none"), or if ``idx`` is outside it ("idx 4 out of bounds
         for the window, of size 4").
+    TypeError
+        If ``idx`` is not an integer, or ``keep_tw`` not ``True`` or ``False``,
+        where the layer is configured ("idx is an integer").
 
     See Also
     --------
@@ -585,8 +594,8 @@ class TimeSelect(Layer):
     """
 
     def __init__(self, idx: int, keep_tw: bool = True, name: str | None = None):
-        self._idx = int(idx)
-        self._keep_tw = bool(keep_tw)
+        self._idx = _checked_int("TimeSelect", "idx", idx)
+        self._keep_tw = _checked_bool("TimeSelect", "keep_tw", keep_tw)
         super().__init__(name=name, idx=self._idx, keep_tw=self._keep_tw)
 
     def output_shape(self, *inputs):
@@ -655,6 +664,7 @@ class TimeRange(Layer):
     TypeError
         If ``end`` is missing ("missing 1 required positional argument:
         'end'"): give ``None`` for an open end.
+        If a bound is neither an integer nor ``None`` ("start is an integer").
 
     See Also
     --------
@@ -741,8 +751,10 @@ class TimeRange(Layer):
     """
 
     def __init__(self, start: int | None, end: int | None, name: str | None = None):
-        self._start = None if start is None else int(start)
-        self._end = None if end is None else int(end)
+        self._start = (
+            None if start is None else _checked_int("TimeRange", "start", start)
+        )
+        self._end = None if end is None else _checked_int("TimeRange", "end", end)
         super().__init__(name=name, start=self._start, end=self._end)
 
     def output_shape(self, *inputs):
@@ -1086,6 +1098,9 @@ class SeqSelect(Layer):
         If ``idx`` is outside the axis ("idx 3 out of bounds for seq axis 0, of
         size 3"), or if ``x`` has no sequence axis ``axis`` ("axis 0 out of
         bounds for seq rank 0").
+    TypeError
+        If ``idx`` or ``axis`` is not an integer, where the layer is configured
+        ("idx is an integer").
 
     See Also
     --------
@@ -1173,8 +1188,8 @@ class SeqSelect(Layer):
     """
 
     def __init__(self, idx: int, axis: int = 0, name: str | None = None):
-        self._idx = int(idx)
-        self._axis = int(axis)
+        self._idx = _checked_int("SeqSelect", "idx", idx)
+        self._axis = _checked_int("SeqSelect", "axis", axis)
         super().__init__(name=name, idx=self._idx, axis=self._axis)
 
     def _selected(self, shape):
@@ -1249,6 +1264,9 @@ class SeqRange(Layer):
         If the range is empty, reversed or beyond the axis ("invalid range [2,
         2) for an axis of size 3"), or if ``x`` has no sequence axis ``axis``
         ("out of bounds for seq rank").
+    TypeError
+        If ``axis``, or a bound other than ``None``, is not an integer, where
+        the layer is configured ("axis is an integer").
 
     See Also
     --------
@@ -1329,9 +1347,11 @@ class SeqRange(Layer):
     def __init__(
         self, start: int | None, end: int | None, axis: int = 0, name: str | None = None
     ):
-        self._start = None if start is None else int(start)
-        self._end = None if end is None else int(end)
-        self._axis = int(axis)
+        self._start = (
+            None if start is None else _checked_int("SeqRange", "start", start)
+        )
+        self._end = None if end is None else _checked_int("SeqRange", "end", end)
+        self._axis = _checked_int("SeqRange", "axis", axis)
         super().__init__(name=name, start=self._start, end=self._end, axis=self._axis)
 
     def _range(self, shape):
@@ -1408,6 +1428,7 @@ class SeqConcatenate(Layer):
     TypeError
         If the layer is called before it is configured,
         ``SeqConcatenate([a, b])``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1490,7 +1511,7 @@ class SeqConcatenate(Layer):
     """
 
     def __init__(self, axis: int = 0, name: str | None = None):
-        self._axis = int(axis)
+        self._axis = _checked_int("SeqConcatenate", "axis", axis)
         super().__init__(name=name, axis=self._axis)
 
     def output_shape(self, *inputs):
@@ -1573,6 +1594,7 @@ class SeqStack(Layer):
         the result ("out of bounds for seq rank").
     TypeError
         If the layer is called before it is configured, ``SeqStack([a, b])``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1648,7 +1670,7 @@ class SeqStack(Layer):
     """
 
     def __init__(self, axis: int = 0, name: str | None = None):
-        self._axis = int(axis)
+        self._axis = _checked_int("SeqStack", "axis", axis)
         super().__init__(name=name, axis=self._axis)
 
     def _stacked(self, inputs):
@@ -1721,6 +1743,7 @@ class SeqReverse(Layer):
         rank 0").
     TypeError
         If the layer is called before it is configured, ``SeqReverse(x)``.
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1791,7 +1814,7 @@ class SeqReverse(Layer):
     """
 
     def __init__(self, axis: int = 0, name: str | None = None):
-        self._axis = int(axis)
+        self._axis = _checked_int("SeqReverse", "axis", axis)
         super().__init__(name=name, axis=self._axis)
 
     def output_shape(self, *inputs):
@@ -1906,6 +1929,7 @@ class Concatenate(Layer):
     TypeError
         If the layer is called before it is configured, ``Concatenate([a,
         b])``, or on a number ("is called on streams, got float").
+        If ``axis`` is not an integer ("axis is an integer").
 
     See Also
     --------
@@ -1995,7 +2019,7 @@ class Concatenate(Layer):
     """
 
     def __init__(self, axis: int = 0, name: str | None = None):
-        self._axis = int(axis)
+        self._axis = _checked_int("Concatenate", "axis", axis)
         super().__init__(name=name, axis=self._axis)
 
     def build_layer(self):

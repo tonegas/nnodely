@@ -95,7 +95,7 @@ class _Loading:
 
 class ModelSerializer:
     FORMAT = "nnodely"
-    VERSION = 18
+    VERSION = 22
 
     @staticmethod
     def serialize(model, path, *, weights: bool | str = True, saving=None):
@@ -362,6 +362,8 @@ class ModelSerializer:
                 f"{config_path} is not a model saved by nnodely 2: models saved "
                 "with nnodely 1.x cannot be loaded."
             )
+        # A file is read in its own version only: one of another lays out
+        # what it saves otherwise, the kernel of a Fir before version 22.
         if data.get("version") != ModelSerializer.VERSION:
             raise ValueError(
                 f"{config_path} was saved in format version {data.get('version')}, "
