@@ -1746,7 +1746,7 @@ def test_a_loop_closed_over_a_generated_layer_reloads_beside_its_original(tmp_pa
     # Once a failure: a load renamed the body's layer while the Loop still
     # named it as the output it feeds back.
     s = Input("bare_s", tw=1)
-    gain = Parameter("bare_gain", value=[2.0])
+    gain = Parameter("bare_gain", value=[2.0], tw=1)
     # A body output, unnamed.
     bare = Fir(features=1, kernel=gain, bias=False)(s)
     body = Modely("bare_body", inputs=[s], outputs=[bare]).build()
@@ -2078,7 +2078,9 @@ def _parameter_weights_model():
     """A Fir and a Linear whose kernels and biases are all Parameters."""
     x = Input("weights_x", dim=2, tw=3)
     parameters = [
-        Parameter("weights_fir_kernel", value=[[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]]),
+        Parameter(
+            "weights_fir_kernel", value=[[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]], tw=3
+        ),
         Parameter("weights_fir_bias", value=[0.1, -0.2]),
         Parameter("weights_linear_kernel", value=[[1.0, 2.0], [3.0, 4.0]]),
         Parameter("weights_linear_bias", value=[0.5, -0.5]),
@@ -2690,7 +2692,7 @@ def test_keras_export_follows_a_dynamic_rollout(tmp_path):
 def test_an_input_read_directly_and_through_a_window_round_trips(tmp_path):
     ## Read directly x is its newest sample, whatever window the data holds
     x = Input("rt_direct_x", tw=3)
-    taps = Parameter("rt_direct_taps", value=[[1.0], [10.0], [100.0]])
+    taps = Parameter("rt_direct_taps", value=[[1.0], [10.0], [100.0]], tw=3)
     filtered = Fir(features=1, kernel=taps, bias=False)([x])
     model = Modely(
         "rt_direct",

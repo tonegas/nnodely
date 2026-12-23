@@ -238,16 +238,16 @@ with, in a table:
 .. code-block:: text
    :class: output
 
-   ┏━━━━━┳━━━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
-   ┃ idx ┃ parameter    ┃ seq ┃ tw ┃ dim    ┃ values ┃ trainable ┃
-   ┡━━━━━╇━━━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
-   │ 0   │ fir_y_kernel │ ()  │ -  │ (1, 1) │ 1      │ no        │
-   │ 1   │ fir_y_bias   │ ()  │ -  │ (1,)   │ 1      │ yes       │
-   │ 2   │ fir_u_kernel │ ()  │ -  │ (1, 1) │ 1      │ yes       │
-   │ 3   │ fir_u_bias   │ ()  │ -  │ (1,)   │ 1      │ yes       │
-   ├─────┼──────────────┼─────┼────┼────────┼────────┼───────────┤
-   │     │ total        │     │    │        │ 4      │ 3         │
-   └─────┴──────────────┴─────┴────┴────────┴────────┴───────────┘
+   ┏━━━━━┳━━━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
+   ┃ idx ┃ parameter    ┃ seq ┃ tw ┃ dim  ┃ values ┃ trainable ┃
+   ┡━━━━━╇━━━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
+   │ 0   │ fir_y_kernel │ ()  │ 1  │ (1,) │ 1      │ no        │
+   │ 1   │ fir_y_bias   │ ()  │ -  │ (1,) │ 1      │ yes       │
+   │ 2   │ fir_u_kernel │ ()  │ 1  │ (1,) │ 1      │ yes       │
+   │ 3   │ fir_u_bias   │ ()  │ -  │ (1,) │ 1      │ yes       │
+   ├─────┼──────────────┼─────┼────┼──────┼────────┼───────────┤
+   │     │ total        │     │    │      │ 4      │ 3         │
+   └─────┴──────────────┴─────┴────┴──────┴────────┴───────────┘
 
 A frozen Parameter keeps its value through training, until it is unfrozen.
 :meth:`~nnodely.Modely.freeze` and :meth:`~nnodely.Modely.unfreeze` act on:

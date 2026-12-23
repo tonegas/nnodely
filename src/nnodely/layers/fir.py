@@ -20,6 +20,8 @@ class FirImpl(keras.layers.Layer):
     mixed. ``(batch, *seq, window, *dim)`` becomes
     ``(batch, *seq, 1, *dim, features)``, the channel axis dropped when
     there is one channel and a scalar dim ``(1,)`` dropped when there are more.
+    The kernel is laid out ``(window, *dim, features)``, the bias
+    ``(*dim, features)``.
 
     It owns no weight: it is called on ``[x, kernel]`` or ``[x, kernel,
     bias]``, the values of the Parameters holding them, and reads their first
@@ -48,7 +50,7 @@ class FirImpl(keras.layers.Layer):
         dim = tuple(int(axis) for axis in shape.dim)
         # A scalar has a single element: its kernel is the shared one.
         elements = () if self.shared_kernel or dim == (1,) else dim
-        self.kernel_shape = (*elements, shape.tw, self.features)
+        self.kernel_shape = (shape.tw, *elements, self.features)
         self.bias_shape = (*elements, self.features)
         for label, shape, expected in zip(
             ("kernel", "bias"), input_shape[1:], (self.kernel_shape, self.bias_shape)
@@ -59,6 +61,10 @@ class FirImpl(keras.layers.Layer):
     def call(self, inputs):
         x, kernel, *bias = inputs
         kernel = keras.ops.reshape(kernel[0], self.kernel_shape)
+        if len(self.kernel_shape) > 2:
+            # (window, *dim, out) to (*dim, window, out): the window of every
+            # element against its own filter.
+            kernel = keras.ops.moveaxis(kernel, 0, -2)
 
         shape = Shape.from_tensor_shape(x.shape[1:], seq_rank=self.seq_rank)
         dim = tuple(int(axis) for axis in shape.dim)
@@ -106,18 +112,34 @@ class Fir(Layer):
         The output channels of every feature. ``1`` keeps the features of
         ``x``.
     kernel : Parameter, Constant, str, keras.initializers.Initializer, float, list or numpy.ndarray, default "glorot_uniform"
-        The coefficients, of shape ``(*D, T, features)``. Row 0 multiplies
-        the oldest sample of the window. A scalar ``x``, ``D=(1,)``, or a
-        shared kernel leaves out ``*D``. They are:
+        The coefficients of the filters, one for each sample of the window,
+        feature of ``x`` and output channel. On ``x`` of
+        ``Shape(S, T, D)``, the kernel is a weight of
+        ``Shape(S=(), T=T, D=(*D, features))``, its values laid out
+        ``(T, *D, features)``:
+
+        - the window, ``T``, comes first, sample 0 the oldest;
+        - the axes ``*D`` give each feature of ``x`` a filter of its own.
+          A scalar ``x``, ``D=(1,)``, or ``shared_kernel=True`` leaves them
+          out: ``Shape(S=(), T=T, D=(features,))``, values
+          ``(T, features)``;
+        - the last axis holds the ``features`` output channels.
+
+        On ``Shape(S=(), T=4, D=(3,))`` with ``features=2``, the kernel is
+        ``Shape(S=(), T=4, D=(3, 2))``, its values ``(4, 3, 2)``. It is:
 
         - drawn by an initializer, by name or object;
         - trained from the values given, a number, a list or an array, in
           the Parameter ``<name>_kernel``;
-        - held by a :class:`Parameter`, or fixed by a :class:`Constant`.
+        - held by a :class:`Parameter`, or fixed by a :class:`Constant`,
+          declared with the window of ``x``, ``tw=T``.
     bias : Parameter, Constant, str, keras.initializers.Initializer, float, list, numpy.ndarray or bool, default True
-        The offset added to every channel, of shape ``(*D, features)``.
-        ``True`` starts it from zeros, ``False`` leaves it out. Any other
-        setting sets it as for ``kernel``.
+        The offset added to every channel: a weight of
+        ``Shape(S=(), T=None, D=(*D, features))``, without window, its
+        values laid out ``(*D, features)``. As for ``kernel``, a scalar
+        ``x`` or ``shared_kernel=True`` leaves out ``*D``. ``True`` starts
+        it from zeros, ``False`` leaves it out. Any other setting sets it
+        as for ``kernel``.
     shared_kernel : bool, default False
         ``True`` filters every feature with the same kernel and bias.
     name : str, optional
@@ -145,10 +167,11 @@ class Fir(Layer):
         If ``x`` has no window ("Fir acts on the window of its stream, and
         'x' has none"), or if a kernel or bias given as a Parameter, a
         Constant or values does not have the shape of the weight ("kernel
-        must have the shape ..."). Where the layer is configured, if
-        ``kernel`` is ``False`` ("Only bias can be left out with False"), if
-        an initializer name is unknown ("Keras knows no initializer"), or if
-        ``features`` is below 1.
+        is a weight of Shape(...)"); for a kernel declared without the
+        window of ``x``, the message says the ``tw`` to give. Where the
+        layer is configured, if ``kernel`` is ``False`` ("Only bias can be
+        left out with False"), if an initializer name is unknown ("Keras
+        knows no initializer"), or if ``features`` is below 1.
     TypeError
         If the layer is called before it is configured, ``Fir(x)``. Where the
         layer is configured, if ``kernel`` or ``bias`` is of no kind the
@@ -183,7 +206,7 @@ class Fir(Layer):
     >>> import numpy as np
     >>> from nnodely import Fir, Input, Linear, Modely, Output, Parameter
     >>> x = Input("x", tw=3)
-    >>> k = Parameter("k", value=[[0.25], [0.25], [0.5]])  # oldest sample first
+    >>> k = Parameter("k", value=[[0.25], [0.25], [0.5]], tw=3)  # oldest sample first
     >>> y = Fir(kernel=k, bias=False)(x)
     >>> model = Modely("fir_demo", inputs=[x], outputs=[Output("y", y)]).build()
     >>> result = model({"x": np.array([[[1.0], [2.0], [3.0]]])})
@@ -222,7 +245,7 @@ class Fir(Layer):
 
     >>> from nnodely import Constant
     >>> start = Fir(kernel=[[0.25], [0.25], [0.5]], bias=0.0, name="start")(x)
-    >>> c = Constant("c", value=[[0.25], [0.25], [0.5]])
+    >>> c = Constant("c", value=[[0.25], [0.25], [0.5]], tw=3)
     >>> fixed = Fir(kernel=c, bias=False)(x)
     >>> model = Modely("starts", inputs=[x], outputs=[Output("a", start), Output("b", fixed)])
     >>> [p.name for p in model.parameters]
@@ -234,8 +257,8 @@ class Fir(Layer):
     >>> shared = Fir(shared_kernel=True, name="shared")(v)
     >>> own = Fir(name="own")(v)
     >>> model = Modely("kernels", inputs=[v], outputs=[Output("a", shared), Output("b", own)])
-    >>> [(p.name, p.shape.dim) for p in model.parameters]
-    [('shared_kernel', (4, 1)), ('shared_bias', (1,)), ('own_kernel', (3, 4, 1)), ('own_bias', (3, 1))]
+    >>> [(p.name, p.shape.tw, p.shape.dim) for p in model.parameters]
+    [('shared_kernel', 4, (1,)), ('shared_bias', None, (1,)), ('own_kernel', 4, (3, 1)), ('own_bias', None, (3, 1))]
 
     ``name`` names the layer and its weights:
 
@@ -261,7 +284,7 @@ class Fir(Layer):
     sample:
 
     >>> w = Input("w", tw=1)
-    >>> fir = Fir(kernel=Parameter("k_fir", value=[[2.0]]), bias=False)(w)
+    >>> fir = Fir(kernel=Parameter("k_fir", value=[[2.0]], tw=1), bias=False)(w)
     >>> linear = Linear(kernel=Parameter("k_lin", value=[[2.0]]), bias=False)(w)
     >>> model = Modely("same", inputs=[w], outputs=[Output("fir", fir), Output("lin", linear)])
     >>> result = model.build()({"w": np.array([[[3.0]]])})
@@ -278,6 +301,17 @@ class Fir(Layer):
         ...
     ValueError: ...Fir acts on the window of its stream, and 'current' has none...
     >>> Fir()(Input("current", tw=1)).shape
+    Shape(S=(), T=1, D=(1,))
+
+    A kernel runs along the window of its stream, which a Parameter or a
+    Constant declares with ``tw``:
+
+    >>> u = Input("u", tw=2)
+    >>> Fir(kernel=Parameter("taps", value=[[0.5], [0.5]]))(u)
+    Traceback (most recent call last):
+        ...
+    ValueError: ...It is of Shape(S=(), T=None, D=(2, 1)): declare it with tw=2.
+    >>> Fir(kernel=Parameter("taps_tw", value=[[0.5], [0.5]], tw=2))(u).shape
     Shape(S=(), T=1, D=(1,))
 
     The layer is configured first, then called on its stream:
@@ -299,7 +333,9 @@ class Fir(Layer):
 
     .. versionchanged:: 2.1
        ``kernel`` and ``bias`` also take a Constant or the values they start
-       from, and every setting is checked where the layer is configured.
+       from, and every setting is checked where the layer is configured. The
+       kernel declares the window of ``x`` as its ``T``, no longer as an
+       axis of its dim.
     """
 
     _weight_labels = ("kernel", "bias")
@@ -344,19 +380,17 @@ class Fir(Layer):
         )
 
     def _weight_shapes(self, x):
-        # The kernel runs along the window: there has to be one.
+        # The kernel runs along the window: there has to be one, its T.
         self._needs_window(x)
         dim = tuple(x.dim)
         elements = () if self._shared_kernel or dim == (1,) else dim
-        return (*elements, x.shape.tw, self._features), (
-            *elements,
-            self._features,
-        )
+        channels = (*elements, self._features)
+        return Shape(tw=x.shape.tw, dim=channels), Shape(tw=None, dim=channels)
 
     def _draw_shapes(self, shapes):
         # The filter and the bias of each element alone, as for a scalar.
         kernel_shape, bias_shape = shapes
-        return kernel_shape[-2:], bias_shape[-1:]
+        return (kernel_shape.tw, kernel_shape.dim[-1]), bias_shape.dim[-1:]
 
     def output_shape(self, *inputs):
         # Declared rather than probed with a dummy tensor, which a tw axis

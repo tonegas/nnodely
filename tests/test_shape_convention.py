@@ -125,7 +125,7 @@ def test_linear_and_fir_project_a_parameter_like_an_input():
     linear = Linear(features=2, kernel=matrix, bias=False, name="project_linear")(
         [vector]
     )
-    taps = Parameter("project_taps", value=np.ones(4))
+    taps = Parameter("project_taps", value=np.ones(4), tw=4)
     fir = Fir(features=1, kernel=taps, bias=False, name="project_fir")([window])
     exp = Exp()([vector])
 

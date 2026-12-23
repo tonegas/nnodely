@@ -171,7 +171,7 @@ def test_training_values_fir_linear():
     input1 = Input("in1", tw=1)
     target = Input("target1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -192,7 +192,10 @@ def test_training_values_fir_linear():
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -249,7 +252,7 @@ def test_training_values_fir_linear_only_model():
     input1 = Input("in1", tw=1)
     target = Input("target1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -270,7 +273,10 @@ def test_training_values_fir_linear_only_model():
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -331,7 +337,7 @@ def test_training_values_fir_linear_more_samples():
     input1 = Input("in1", tw=1)
     target = Input("out1", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     linear_out = Linear(features=1, kernel="ones", bias="ones")(fir_out)
 
@@ -352,7 +358,10 @@ def test_training_values_fir_linear_more_samples():
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(linear_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -412,7 +421,7 @@ def test_training_values_linear_fir_window():
     target = Input("target", tw=1)
 
     lin_out = Linear(features=1)(input1)
-    fir_kernel = Parameter("fir_kernel", value=[4.0, 5.0])
+    fir_kernel = Parameter("fir_kernel", value=[4.0, 5.0], tw=2)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(lin_out)
 
     output1 = Output("out1", lin_out)
@@ -438,7 +447,10 @@ def test_training_values_linear_fir_window():
             to_numpy(lin_out.weights["bias"].param), bias, rtol=1e-5, atol=1e-5
         )
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
 
     reset_weights()
@@ -491,7 +503,7 @@ def test_training_values_fir_and_linear_closed_loop():
     target1 = Input("target1", tw=1)
     target2 = Input("target2", tw=1)
 
-    fir_kernel = Parameter("fir_kernel", value=[1.0])
+    fir_kernel = Parameter("fir_kernel", value=[1.0], tw=1)
     fir_out = Fir(features=1, kernel=fir_kernel, bias=False)(input1)
     lin_out = Linear(features=1, kernel="ones", bias="ones")(input2)
     output1 = Output("out1", fir_out)
@@ -511,7 +523,10 @@ def test_training_values_fir_and_linear_closed_loop():
 
     def assert_weights(fir_kernel, kernel, bias):
         np.testing.assert_allclose(
-            to_numpy(fir_out.weights["kernel"].param), fir_kernel, rtol=1e-5, atol=1e-5
+            to_numpy(fir_out.weights["kernel"].param).ravel(),
+            fir_kernel,
+            rtol=1e-5,
+            atol=1e-5,
         )
         np.testing.assert_allclose(
             to_numpy(lin_out.weights["kernel"].param), kernel, rtol=1e-5, atol=1e-5
@@ -1317,7 +1332,7 @@ def test_train_target_window_of_an_input_with_a_wider_window():
     # x feeds the model through sw(3) and is its own target through next(), so
     # the data column of x is four samples wide while the target is the last.
     x = Input("wide_target_x", tw=(3, 1))
-    taps = Parameter("wide_target_taps", value=np.ones(3))
+    taps = Parameter("wide_target_taps", value=np.ones(3), tw=3)
     fir = Fir(features=1, kernel=taps, bias=False, name="wide_target_fir")(
         [TimeRange(0, 3)(x)]
     )

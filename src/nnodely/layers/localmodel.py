@@ -438,7 +438,7 @@ class LocalModel:
     ``vectorized=True`` computes both cells with one filter of 2 channels:
     the sum of the window, 6, and 10 times its newest sample, 30:
 
-    >>> kernel = Parameter("both", value=[[1.0, 0.0], [1.0, 0.0], [1.0, 10.0]])
+    >>> kernel = Parameter("both", value=[[1.0, 0.0], [1.0, 0.0], [1.0, 10.0]], tw=3)
     >>> z = LocalModel(Fir(features=2, kernel=kernel, bias=False), vectorized=True)(u, mu)
     >>> model = Modely("vectorized", inputs=[u, g], outputs=[Output("z", z)]).build()
     >>> window = {"u": np.array([[[1.0], [2.0], [3.0]]]), "g": np.array([[[0.25]]])}

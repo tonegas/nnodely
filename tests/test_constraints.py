@@ -210,6 +210,7 @@ def test_a_rotation_trains_compiled_by_xla(k):
     rotation = Parameter("rotation", dim=(k, k), tw=1, constraint=C.Rotation())
     # Pulled toward a reflection, the projection must keep det R = +1.
     _fit(rotation, np.eye(k)[::-1], dim=(k, k), jit_compile=True)
+    assert rotation.value is not None
     assert C.Rotation().contains(rotation.value, rotation.shape.dim_axes)
 
 
@@ -254,6 +255,7 @@ def test_a_rotation_by_the_backend_trains_compiled_where_the_backend_can(method)
             _fit(rotation, np.eye(3)[::-1], dim=(3, 3), jit_compile=True)
     else:
         _fit(rotation, np.eye(3)[::-1], dim=(3, 3), jit_compile=True)
+        assert rotation.value is not None
         assert C.Rotation().contains(rotation.value, rotation.shape.dim_axes)
 
 
@@ -274,6 +276,7 @@ def test_a_transform_approaches_the_bound_and_the_variable_holds_z():
     )
     _fit(gain, 3.0)
     z = to_numpy(gain.param)
+    assert gain.value is not None
     assert 0.9 < gain.value[0, 0] < 1.0
     np.testing.assert_allclose(gain.value, 1.0 / (1.0 + np.exp(-z)), rtol=1e-6)
 
@@ -293,6 +296,7 @@ def test_training_keeps_every_constraint_inside_its_set(name, method):
     # SGD on it diverges.
     _fit(parameter, target, dim=dim, optimizer="adam", lr=0.05)
 
+    assert parameter.value is not None
     assert np.all(np.isfinite(parameter.value))
     assert constraint.contains(parameter.value, parameter.shape.dim_axes)
 
@@ -302,6 +306,7 @@ def test_a_drawn_value_starts_inside_its_set():
     _fit(positive, 1.0, dim=(50,))
     # random_normal draws half of the values below 0.1: projected once,
     # then trained toward 1, none is below the bound.
+    assert positive.value is not None
     assert np.all(positive.value >= 0.1)
 
 
@@ -318,6 +323,8 @@ def test_a_new_build_without_the_weights_starts_inside_the_set_again():
 
     model.build(keep_weights=False)
 
+    assert first is not None
+    assert drawn.value is not None and given.value is not None
     assert np.all(drawn.value >= 0.1)
     assert not np.array_equal(drawn.value, first)
     np.testing.assert_allclose(given.value, [[0.5]], rtol=1e-6)
@@ -338,6 +345,7 @@ def test_a_frozen_parameter_keeps_its_value():
     model.train(data, epochs=5, batch_size=8, verbose=False)
 
     np.testing.assert_array_equal(frozen.value, [[0.5]])
+    assert free.value is not None
     assert free.value[0, 0] > 0.0
 
 
@@ -354,6 +362,7 @@ def test_a_constrained_kernel_of_a_fir_stays_inside_its_set(method):
 
     model.train(data, epochs=30, batch_size=16, optimizer="sgd", lr=0.5, verbose=False)
 
+    assert kernel.value is not None
     assert np.all(kernel.value >= 0.0)
     # The Fir reads the value, f(z) when transformed, not the variable.
     y = to_numpy(model({"x": np.ones((1, 3, 1))})["out"])
@@ -459,6 +468,7 @@ def test_assign_refuses_a_value_outside_the_set_and_keeps_the_old_one():
     gain.assign(0.25)
     with pytest.raises(ValueError, match="the value assigned is outside the set"):
         gain.assign(2.0)
+    assert gain.value is not None
     np.testing.assert_allclose(gain.value, [0.25])
 
 
@@ -467,6 +477,7 @@ def test_assign_of_a_transformed_parameter_sets_the_z_of_the_value():
         Parameter("gain", value=0.5, constraint=C.Interval(0.0, 1.0, method=TRANSFORM))
     )
     gain.assign(0.25)
+    assert gain.value is not None
     np.testing.assert_allclose(gain.value, [0.25], rtol=1e-6)
     np.testing.assert_allclose(to_numpy(gain.param), [np.log(0.25 / 0.75)], rtol=1e-5)
 

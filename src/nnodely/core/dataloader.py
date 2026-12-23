@@ -667,7 +667,7 @@ class DataLoader:
         >>> import numpy as np
         >>> from nnodely import DataLoader, Fir, Input, Modely, Output, Parameter
         >>> x = Input("x", tw=2)
-        >>> mean = Fir(kernel=Parameter("half", value=[[0.5], [0.5]]), bias=False)(x)
+        >>> mean = Fir(kernel=Parameter("half", value=[[0.5], [0.5]], tw=2), bias=False)(x)
         >>> model = Modely("mean", inputs=[x], outputs=[Output("y", mean)]).build()
         >>> loader = DataLoader(model, source=[{"x": np.arange(6.0)}, {"x": np.arange(10.0, 14.0)}])
         >>> samples = loader.get_samples(2, start=1, simulation=1)

@@ -174,7 +174,9 @@ def test_buffer_feeds_a_plant_that_reads_a_window_of_the_command():
             Output(
                 "oc_ctrl_plant_y",
                 Fir(
-                    kernel=Parameter("oc_ctrl_kernel", value=[[0.2], [0.3], [0.5]]),
+                    kernel=Parameter(
+                        "oc_ctrl_kernel", value=[[0.2], [0.3], [0.5]], tw=3
+                    ),
                     bias=False,
                 )([u_in]),
             )
@@ -844,8 +846,8 @@ def test_a_saved_plant_keeps_its_feedback_in_a_model_loop(tmp_path):
     # The one-step plant of examples/open_callbacks/03: saved, the window of
     # positions loaded as a plain Input, and the plant ran open-loop.
     x, force = Input("oc_plant_x", tw=3), Input("oc_plant_F", tw=3)
-    x_kernel = Parameter("oc_plant_kx", value=np.full((3, 1), 0.3))
-    f_kernel = Parameter("oc_plant_kf", value=np.full((3, 1), 0.1))
+    x_kernel = Parameter("oc_plant_kx", value=np.full((3, 1), 0.3), tw=3)
+    f_kernel = Parameter("oc_plant_kf", value=np.full((3, 1), 0.1), tw=3)
     x_n = Output(
         "oc_plant_x_n",
         Fir(kernel=x_kernel, bias=False)([x])

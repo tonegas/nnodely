@@ -596,7 +596,7 @@ def test_the_newest_sample_and_the_whole_window_in_one_model():
     from nnodely import Fir, Parameter
 
     x = Input("whole_and_window_x", tw=3)
-    taps = Parameter("whole_and_window_taps", value=[[1.0], [10.0], [100.0]])
+    taps = Parameter("whole_and_window_taps", value=[[1.0], [10.0], [100.0]], tw=3)
     model = Modely(
         "whole_and_window",
         inputs=[x],

@@ -195,8 +195,8 @@ class Layer(Stream, metaclass=_LayerType):
     # Either is made the first time the layer is called, and shared by every
     # later call. True takes the default initializer of _weight_defaults;
     # False, none. A layer with weights gives their shapes for an input with
-    # _weight_shapes, and may give the shapes their initializers draw with
-    # _draw_shapes.
+    # _weight_shapes, a Shape for one that runs along the window, and may
+    # give the shapes their initializers draw with _draw_shapes.
     _weight_labels: tuple[str, ...] = ()
     _weight_defaults: dict[str, Any] = {}
 
@@ -514,8 +514,10 @@ class Layer(Stream, metaclass=_LayerType):
     # Weights
     # ------------------------------------------------------------------
 
-    def _weight_shapes(self, x) -> tuple[tuple[int, ...], ...]:
-        """The shapes of the weights for the input ``x``, one for each label."""
+    def _weight_shapes(self, x) -> tuple[tuple[int, ...] | Shape, ...]:
+        """The shapes of the weights for the input ``x``, one for each label:
+        the sizes of its dim, or a Shape for a weight that runs along a
+        window, which declares it as its ``T``."""
         raise NotImplementedError
 
     def _draw_shapes(self, shapes: tuple) -> tuple:
@@ -537,42 +539,59 @@ class Layer(Stream, metaclass=_LayerType):
         Parameter ``<layer>_<label>`` it draws; ``False`` for none."""
         from nnodely.layers.parameter import Parameter, _Value
 
-        shapes = dict(zip(self._weight_labels, self._weight_shapes(x)))
+        given = self._weight_shapes(x)
+        shapes = {
+            label: shape if isinstance(shape, Shape) else Shape(tw=None, dim=shape)
+            for label, shape in zip(self._weight_labels, given)
+        }
         if self._weight_params is None:
-            draws = dict(
-                zip(self._weight_labels, self._draw_shapes(tuple(shapes.values())))
-            )
+            draws = dict(zip(self._weight_labels, self._draw_shapes(given)))
             self._weight_params = {}
             for label in self._weight_labels:
                 setting = self._weight_settings[label]
                 if setting is False:
                     continue
+                shape = shapes[label]
                 if _is_values(setting):
-                    setting = Parameter(f"{self.name}_{label}", value=setting)
+                    held = math.prod(shape.tuple)
+                    if np.size(setting) != held:
+                        hint = f"It holds {np.size(setting)} values, not {held}."
+                        what = f"a weight of {shape}, axes of size 1 aside"
+                        _refuse(ValueError, self.name, label, what, setting, hint)
+                    setting = Parameter(
+                        f"{self.name}_{label}",
+                        value=setting,
+                        tw=shape.tw,
+                        dim=shape.dim,
+                    )
                 elif not isinstance(setting, _Value):
                     if setting is True:
                         setting = self._weight_defaults[label]
-                    shape, draw = shapes[label], draws[label]
+                    draw, dims = draws[label], shape.tuple
                     if draw is None:
                         draw = (
-                            shape
-                            if len(shape) <= 2
-                            else (math.prod(shape[:-1]), shape[-1])
+                            dims if len(dims) <= 2 else (math.prod(dims[:-1]), dims[-1])
                         )
                     setting = Parameter(
                         f"{self.name}_{label}",
-                        dim=shape,
+                        tw=shape.tw,
+                        dim=shape.dim,
                         initializer=setting,
                         draw=draw,
                     )
                 self._weight_params[label] = setting
         for label, weight in self._weight_params.items():
-            if _without_ones(weight.shape.tuple) != _without_ones(shapes[label]):
-                raise ValueError(
-                    f"{self.name}: {label} must have the shape "
-                    f"{tuple(shapes[label])}, axes of size 1 aside, got "
-                    f"{weight.shape.tuple}."
+            shape, expected = weight.shape, shapes[label]
+            if (shape.seq, shape.tw) != (expected.seq, expected.tw) or _without_ones(
+                shape.dim
+            ) != _without_ones(expected.dim):
+                hint = f"It is of {shape}" + (
+                    f": declare it with tw={expected.tw}."
+                    if shape.tw is None and expected.tw is not None
+                    else "."
                 )
+                what = f"a weight of {expected}, axes of size 1 aside"
+                _refuse(ValueError, self.name, label, what, weight, hint)
         return list(self._weight_params.values())
 
     @property
