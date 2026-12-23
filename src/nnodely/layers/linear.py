@@ -177,8 +177,8 @@ class Linear(Layer):
         If ``shared_kernel=True`` is given without an ``axis`` ("needs an
         axis"). If ``axis`` is not a feature axis of ``x`` ("is not an axis
         of the dim"). If a kernel or bias given as a Parameter, a Constant or
-        values does not have the shape of the weight ("kernel must have the
-        shape ..."). If the layer is called on several streams ("reads one
+        values does not have the shape of the weight ("kernel is a weight of
+        Shape(...)"). If the layer is called on several streams ("reads one
         stream, got 2"). Where the layer is configured, if ``kernel`` is
         ``False`` ("Only bias can be left out with False"), if an initializer
         name is unknown ("Keras knows no initializer"), or if ``features`` is
@@ -356,7 +356,7 @@ class Linear(Layer):
 
     >>> w = Input("w", tw=1)
     >>> linear = Linear(kernel=Parameter("k_lin", value=[[2.0]]), bias=False)(w)
-    >>> fir = Fir(kernel=Parameter("k_fir", value=[[2.0]]), bias=False)(w)
+    >>> fir = Fir(kernel=Parameter("k_fir", value=[[2.0]], tw=1), bias=False)(w)
     >>> model = Modely("same", inputs=[w], outputs=[Output("lin", linear), Output("fir", fir)])
     >>> result = model.build()({"w": np.array([[[3.0]]])})
     >>> keras.ops.convert_to_numpy(result["lin"]), keras.ops.convert_to_numpy(result["fir"])
@@ -386,7 +386,7 @@ class Linear(Layer):
     >>> Linear(features=3, kernel=Parameter("K", value=[[1.0, 2.0]]))(x)
     Traceback (most recent call last):
         ...
-    ValueError: ...kernel must have the shape (2, 3), axes of size 1 aside, got (1, 2).
+    ValueError: ...kernel is a weight of Shape(S=(), T=None, D=(2, 3)), axes of size 1 aside, got the Parameter 'K'. It is of Shape(S=(), T=None, D=(1, 2)).
 
     The layer is configured first, then called on its stream:
 

@@ -289,7 +289,7 @@ class Modely:
     ----------------------
     A block computes inside a larger model what it computes alone:
 
-    >>> k = Parameter("k", value=[[3.0]])
+    >>> k = Parameter("k", value=[[3.0]], tw=1)
     >>> gain = Modely("gain", inputs=[u], outputs=[Output("g", Fir(kernel=k, bias=False)(u))])
     >>> w = Input("w", tw=1)
     >>> outer = Modely("outer", inputs=[w], outputs=[Output("o", gain(w))]).build()
@@ -1747,15 +1747,15 @@ class Modely:
         >>> y = Fir(name="fir")(x) * Parameter("gain", value=[2.0])
         >>> model = Modely("filter", inputs=[x], outputs=[Output("y", y)])
         >>> print(model.parameters)
-        ┏━━━━━┳━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
-        ┃ idx ┃ parameter  ┃ seq ┃ tw ┃ dim    ┃ values ┃ trainable ┃
-        ┡━━━━━╇━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
-        │ 0   │ fir_kernel │ ()  │ -  │ (2, 1) │ 2      │ yes       │
-        │ 1   │ fir_bias   │ ()  │ -  │ (1,)   │ 1      │ yes       │
-        │ 2   │ gain       │ ()  │ -  │ (1,)   │ 1      │ yes       │
-        ├─────┼────────────┼─────┼────┼────────┼────────┼───────────┤
-        │     │ total      │     │    │        │ 4      │ 4         │
-        └─────┴────────────┴─────┴────┴────────┴────────┴───────────┘
+        ┏━━━━━┳━━━━━━━━━━━━┳━━━━━┳━━━━┳━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┓
+        ┃ idx ┃ parameter  ┃ seq ┃ tw ┃ dim  ┃ values ┃ trainable ┃
+        ┡━━━━━╇━━━━━━━━━━━━╇━━━━━╇━━━━╇━━━━━━╇━━━━━━━━╇━━━━━━━━━━━┩
+        │ 0   │ fir_kernel │ ()  │ 2  │ (1,) │ 2      │ yes       │
+        │ 1   │ fir_bias   │ ()  │ -  │ (1,) │ 1      │ yes       │
+        │ 2   │ gain       │ ()  │ -  │ (1,) │ 1      │ yes       │
+        ├─────┼────────────┼─────┼────┼──────┼────────┼───────────┤
+        │     │ total      │     │    │      │ 4      │ 4         │
+        └─────┴────────────┴─────┴────┴──────┴────────┴───────────┘
 
         Scope
         -----
@@ -3169,6 +3169,10 @@ class Modely:
         FileNotFoundError
             If the folder holds no ``model.json`` ("Could not find nnodely
             model configuration").
+        ValueError
+            If the folder was saved in another format version, by another
+            release of nnodely ("this nnodely reads version 22 only").
+            Declare the model again and save it.
 
         See Also
         --------
@@ -3220,6 +3224,9 @@ class Modely:
         0
 
         .. versionadded:: 2.0
+
+        .. versionchanged:: 2.1
+           Only a file of the current format version loads.
         """
         return ModelSerializer.load(path, weights=weights)
 

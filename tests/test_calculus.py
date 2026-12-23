@@ -247,7 +247,7 @@ def test_differentiate_trains_a_parameter_kernel():
     # The derivative of k * x is k: one SGD step on (k - 3)^2 at lr 0.25 moves
     # the Parameter from 1 to 1 - 0.25 * 2 * (1 - 3) = 2.
     x = Input("dk_x", tw=1)
-    k = Parameter("dk_k", value=[1.0])
+    k = Parameter("dk_k", value=[1.0], tw=1)
     derivative = Output(
         "dk_dx",
         Gradient(wrt=x)(Fir(features=1, kernel=k, bias=False)(x)),
@@ -272,7 +272,7 @@ def test_derivative_between_layers_with_parameter_weights():
     offset = Parameter("dlay_offset", value=[1.0])
     line = Linear(features=1, kernel=gain, bias=offset)(x)
     slope = DerivativeStep(dt=0.5)(line)
-    newest = Parameter("dlay_newest", value=[0.0, 0.0, 0.0, 1.0])
+    newest = Parameter("dlay_newest", value=[0.0, 0.0, 0.0, 1.0], tw=4)
     last_slope = Fir(features=1, kernel=newest, bias=False)(slope)
     model = Modely(
         "dlay_model",

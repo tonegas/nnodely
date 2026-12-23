@@ -1719,7 +1719,7 @@ class Sum(Reduction):
     For a sum over the window, use :class:`Fir` with a kernel of ones:
 
     >>> from nnodely import Fir, Parameter
-    >>> ones = Parameter("ones", value=[[1.0], [1.0], [1.0], [1.0]])
+    >>> ones = Parameter("ones", value=[[1.0], [1.0], [1.0], [1.0]], tw=4)
     >>> Fir(kernel=ones, bias=False)(Input("s", tw=4)).shape
     Shape(S=(), T=1, D=(1,))
 

@@ -95,7 +95,7 @@ class _Loading:
 
 class ModelSerializer:
     FORMAT = "nnodely"
-    VERSION = 21
+    VERSION = 22
 
     @staticmethod
     def serialize(model, path, *, weights: bool | str = True, saving=None):
@@ -362,16 +362,13 @@ class ModelSerializer:
                 f"{config_path} is not a model saved by nnodely 2: models saved "
                 "with nnodely 1.x cannot be loaded."
             )
-        # Version 18 stacked the shared input of a LocalModel in one copy per
-        # cell, nodes version 19 still reads. Version 20 adds the integration
-        # methods of a rollout, which the files before it lack: they are Euler.
-        # Version 21 adds the constraint of a Parameter, which the files
-        # before it lack: they have none.
-        if data.get("version") not in (18, 19, 20, ModelSerializer.VERSION):
+        # A file is read in its own version only: one of another lays out
+        # what it saves otherwise, the kernel of a Fir before version 22.
+        if data.get("version") != ModelSerializer.VERSION:
             raise ValueError(
                 f"{config_path} was saved in format version {data.get('version')}, "
-                f"and this nnodely reads versions 18, 19, 20 and {ModelSerializer.VERSION} "
-                "only: declare the model again with this nnodely and save it."
+                f"and this nnodely reads version {ModelSerializer.VERSION} only: "
+                "declare the model again with this nnodely and save it."
             )
 
         model = ModelSerializer.deserialize(data, path, loading=loading)

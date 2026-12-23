@@ -85,8 +85,8 @@ All notable changes to nnodely are recorded here. The format follows
   with the inputs held: a fast equation stays stable at the step of the data.
 - **`Modely.import_keras` no longer reads the `.keras` files of nnodely
   2.0**: a Parameter or a Constant now writes its shape, sequence, window and
-  dim, where it wrote the sizes of its value alone. Export the model again:
-  `Modely.load` reads what 2.0 saved, and `export_keras` writes the new file.
+  dim, where it wrote the sizes of its value alone. Declare the model again
+  and export it with `export_keras`.
 - **Every setting of a layer is checked where the layer is configured**,
   and a refusal reads `<Layer>: <setting> is <what it must be>, got
   <value>.`; the checks of `train()`, `loop()`, `export_onnx()`,
@@ -104,7 +104,20 @@ All notable changes to nnodely are recorded here. The format follows
     Parameter;
   - the `name` of a layer, an Input, a Parameter or a Constant is a
     non-empty string without `/`.
-- **The save format is version 21.** It reads versions 18, 19, 20 and 21.
+- **The kernel of a `Fir` declares the window of its stream as its `T`**,
+  no longer as an axis of its dim. On `Input("v", dim=3, tw=4)`,
+  `Fir(features=2)` makes the kernel `Shape(S=(), T=4, D=(3, 2))`, where it
+  made `Shape(S=(), T=None, D=(3, 4, 2))`, and its value is laid out
+  `(window, *dim, features)`: reorder values written for the old layout with
+  `np.moveaxis(K, -2, 0)`. A `Parameter` or a `Constant` given as `kernel=`
+  declares the window with `tw`, `Parameter("k", value=K, tw=4)`: one
+  without it raises a `ValueError` that says which `tw` to give. A
+  constraint along an axis of the dim of such a kernel counts the axes
+  without the window. The bias is unchanged.
+- **The save format is version 22, and a file loads only in its own
+  version.** `Modely.load` refuses a file of another version, those of
+  nnodely 2.0 included, with a `ValueError`: declare the model again and
+  save it.
 
 ### Removed
 
@@ -113,8 +126,8 @@ All notable changes to nnodely are recorded here. The format follows
   is `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4, state=th)(om)`
   and `Integrate(dt=0.05, method=IntegrationMethod.RUNGE_KUTTA_4,
   state=om)(-g * Sin(th))`, rolled out by `model.loop()` or a `Loop`.
-  `"midpoint"` has no successor: use `HEUN`. Models saved with `Ode` load and
-  run as before, since `Ode` saved the operations it made.
+  `"midpoint"` has no successor: use `HEUN`. Models saved with `Ode` do not
+  load, as no file of an earlier format version does: declare them again.
 - **The trapezoidal and rectangular rules, and `init_rate`.** `"rectangular"`
   is `EULER`. Models saved with them do not load: declare them again.
 

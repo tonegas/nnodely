@@ -23,7 +23,7 @@ def test_model_composition():
 
     # Pinned: the body's weights have to survive being inlined, which is the
     # whole point of calling a built model. The biases are zero.
-    result_taps = Parameter("result_taps", value=np.ones((10, 2)))
+    result_taps = Parameter("result_taps", value=np.ones((10, 2)), tw=10)
     result_fir = Fir(features=2, kernel=result_taps, bias="zeros")([x + y])
     x_out = Output("x_pred", result_fir)
 
@@ -31,7 +31,7 @@ def test_model_composition():
     model1.build()
 
     z = Input("z", dim=1, tw=10)
-    z_taps = Parameter("z_taps", value=np.ones(2))
+    z_taps = Parameter("z_taps", value=np.ones(2), tw=1, dim=(2, 1))
     z_fir = Fir(features=1, kernel=z_taps, bias="zeros")([model1([z, z])])
     z_out = Output("z_pred", z_fir)
 
@@ -184,7 +184,7 @@ def test_model_saving_loading_and_compose(tmp_path):
     x = Input("x", dim=1, tw=3)
     y = Input("y", dim=1, tw=3)
 
-    result_taps = Parameter("result_taps", value=np.ones(3))
+    result_taps = Parameter("result_taps", value=np.ones(3), tw=3)
     result_fir = Fir(features=1, kernel=result_taps, bias=False)([x + y])
     x_out = Output("x_pred", result_fir)
 
@@ -215,7 +215,7 @@ def test_model_saving_loading_and_compose(tmp_path):
     )
 
     z = Input("z", dim=1, tw=3)
-    z_gain = Parameter("z_gain", value=[1.0])
+    z_gain = Parameter("z_gain", value=[1.0], tw=1)
     z_offset = Parameter("z_offset", value=[5.0])
     z_fir = Fir(features=1, kernel=z_gain, bias=z_offset)([model_loaded([z, z])])
     z_out = Output("z_pred", z_fir)
@@ -288,7 +288,7 @@ def test_training_a_composed_model_trains_the_block():
     """The consequence of sharing: fitting the composed graph moves the
     block's own weights, and the block evaluates with them afterwards."""
     u = Input("train_u", dim=1, tw=1)
-    gain = Parameter("train_gain", value=[0.5])
+    gain = Parameter("train_gain", value=[0.5], tw=1)
     body_fir = Fir(features=1, kernel=gain, bias=False)([u])
     body = Modely(
         "train_body", inputs=[u], outputs=[Output("train_out", body_fir)]
@@ -717,7 +717,7 @@ def test_a_block_reads_the_newest_sample_of_a_wider_stream_it_is_bound_to():
     ## The block reads x directly and through a window of 3. Bound to a
     ## computed window of 3, its direct read is the newest sample of it
     x = Input("newest_x", tw=3)
-    taps = Parameter("newest_taps", value=[[1.0], [1.0], [1.0]])
+    taps = Parameter("newest_taps", value=[[1.0], [1.0], [1.0]], tw=3)
     window_sum = Fir(features=1, kernel=taps, bias=False)([x])
     body = Modely(
         "newest_body",
@@ -747,7 +747,7 @@ def test_model_augmentation(tmp_path):
     ys_true[1:] = 0.5 * xs[:-1] + 2.0 * xs[1:] - 1.0
 
     x_tr, y_tr = Input("tr_x", dim=1, tw=2), Input("tr_y", dim=1, tw=1)
-    kernel1 = Parameter("tr_kernel", value=[[0.0], [0.0]])
+    kernel1 = Parameter("tr_kernel", value=[[0.0], [0.0]], tw=2)
     bias1 = Parameter("tr_bias", value=[0.0])
     filtered = Fir(features=1, kernel=kernel1, bias=bias1)([x_tr])
     prediction = Output("tr_pred", filtered)
@@ -780,7 +780,7 @@ def test_model_augmentation(tmp_path):
 
     ## Add some layers to the loaded model
     extra_input = Input("extra_input", dim=1, tw=2)
-    extra_param = Parameter("extra_param", value=[[1.0], [2.0]])
+    extra_param = Parameter("extra_param", value=[[1.0], [2.0]], tw=2)
     fir2 = Fir(features=1, kernel=extra_param, bias=False)([extra_input])
     extra_output = Output("extra_output", fir2 + loaded_model([extra_input]))
     updated_model = Modely(

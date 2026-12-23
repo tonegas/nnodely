@@ -412,14 +412,14 @@ def test_fuzzify_with_trainable_centers():
     fir = Fir(
         features=4,
         kernel=Parameter(
-            "fir_kernel", value=[[0.0] * 4, [0.0] * 4, [0.0, 0.5, 1.0, 1.5]]
+            "fir_kernel", value=[[0.0] * 4, [0.0] * 4, [0.0, 0.5, 1.0, 1.5]], tw=3
         ),
         bias=False,
     )(fir_input)
     # 1 center for each sample: minus its last fir_input.
     fir2 = Fir(
         features=1,
-        kernel=Parameter("fir2_kernel", value=[[0.0], [0.0], [-1.0]]),
+        kernel=Parameter("fir2_kernel", value=[[0.0], [0.0], [-1.0]], tw=3),
         bias=False,
     )(fir_input)
     # Bounded by the lowest and the highest of each sample's centers.
@@ -639,7 +639,7 @@ def test_fuzzify_centers_follow_the_gradient():
     # 6: d/dk of ((2 k0 - 2)^2 + (2 k1 - 6)^2) / 2 is (4 k0 - 4, 4 k1 - 12),
     # so an SGD step at lr 0.125 moves the kernel from (0, 1) halfway to (1, 3).
     y, u = Input("fir_step_x", tw=1), Input("fir_step_u", tw=1)
-    kernel = Parameter("fir_step_kernel", value=[[0.0, 1.0]])
+    kernel = Parameter("fir_step_kernel", value=[[0.0, 1.0]], tw=1)
     computed = Fir(features=2, kernel=kernel, bias=False)(u)
     out = Output(
         "fir_step_out", Fuzzify(computed, function=Identity, normalize=False)([y])
@@ -1323,7 +1323,7 @@ def _fir_factory(kernel, bias, sizes):
         cell = int(np.ravel_multi_index(index, sizes))
         return Fir(
             features=kernel.shape[-1],
-            kernel=Parameter(value=kernel[cell]),
+            kernel=Parameter(value=kernel[cell], tw=kernel.shape[1]),
             bias=Parameter(value=bias[cell]),
         )
 
@@ -1346,7 +1346,7 @@ def test_local_model_matches_explicit_cells():
     cells = [
         Fir(
             features=2,
-            kernel=Parameter(value=kernel[i]),
+            kernel=Parameter(value=kernel[i], tw=4),
             bias=Parameter(value=bias[i]),
         )([x])
         * Select(idx=i)([activation])
@@ -1399,7 +1399,7 @@ def test_local_model_multiplies_fuzzifications_row_major():
     cells = [
         Fir(
             features=2,
-            kernel=Parameter(value=kernel[a * 5 + b]),
+            kernel=Parameter(value=kernel[a * 5 + b], tw=5),
             bias=Parameter(value=bias[a * 5 + b]),
         )([x])
         * Select(idx=a)([activation_j])
@@ -1440,7 +1440,7 @@ def test_local_model_per_cell_once_and_vectorized_paths_agree():
     vectorized = LocalModel(
         lambda streams: Fir(
             features=20,
-            kernel=Parameter(value=kernel[:, :, 0].T),
+            kernel=Parameter(value=kernel[:, :, 0].T, tw=5),
             bias=Parameter(value=bias[:, 0]),
         )(streams),
         output_function=lambda streams: Tanh()(streams),
@@ -1451,7 +1451,7 @@ def test_local_model_per_cell_once_and_vectorized_paths_agree():
     vectorized_layer = LocalModel(
         Fir(
             features=20,
-            kernel=Parameter(value=kernel[:, :, 0].T),
+            kernel=Parameter(value=kernel[:, :, 0].T, tw=5),
             bias=Parameter(value=bias[:, 0]),
         ),
         output_function=Tanh(),
@@ -1486,13 +1486,13 @@ def test_local_model_vectorized_fir_on_vector_cells():
         Fuzzify(centers=[0.0, 1.0], function=Triangular)([h]),
     ]
     rng = np.random.default_rng(7)
-    kernel = rng.normal(size=(2, 4, 6)).astype(np.float32)  # (*dim, window, N)
+    kernel = rng.normal(size=(4, 2, 6)).astype(np.float32)  # (window, *dim, N)
     bias = rng.normal(size=(2, 6)).astype(np.float32)
 
     vectorized = LocalModel(
         Fir(
             features=6,
-            kernel=Parameter(value=kernel),
+            kernel=Parameter(value=kernel, tw=4),
             bias=Parameter(value=bias),
         ),
         output_function=Tanh(),
@@ -1503,7 +1503,7 @@ def test_local_model_vectorized_fir_on_vector_cells():
     per_cell = LocalModel(
         lambda index: Fir(
             features=1,
-            kernel=Parameter(value=kernel[..., 2 * index[0] + index[1], None]),
+            kernel=Parameter(value=kernel[..., 2 * index[0] + index[1], None], tw=4),
             bias=Parameter(value=bias[:, 2 * index[0] + index[1], None]),
         ),
         output_function=Tanh(),
@@ -1641,7 +1641,7 @@ def test_local_model_scalar_input_one_fuzzy_function_by_hand():
     gains = [1.0, 10.0, 100.0]
     y = LocalModel(
         lambda index: Fir(
-            features=1, kernel=Parameter(value=[[gains[index[0]]]]), bias=False
+            features=1, kernel=Parameter(value=[[gains[index[0]]]], tw=1), bias=False
         ),
         name="hand_local",
     )([x], [mu])
@@ -1678,7 +1678,9 @@ def test_local_model_matrix_input_two_fuzzy_functions_by_hand():
     Y = LocalModel(
         lambda index: Fir(
             features=1,
-            kernel=Parameter(value=np.full((2, 2, 1, 1), index[0] * 2 + index[1] + 1)),
+            kernel=Parameter(
+                value=np.full((1, 2, 2, 1), index[0] * 2 + index[1] + 1), tw=1
+            ),
             bias=False,
         ),
         name="matrix_hand_local",
@@ -2545,7 +2547,8 @@ def test_integrate_a_rate_from_a_layer_with_parameter_weights(layer):
     # rate = 2u + 1 on [1, 2, 3, 4] is [3, 5, 7, 9]; Euler with dt = 1 sums it.
     name = f"prate_{layer.__name__.lower()}"
     u = Input(f"{name}_u", tw=1)
-    gain = Parameter(f"{name}_gain", value=[2.0])
+    # The kernel of a Fir runs along the window of u, of one sample.
+    gain = Parameter(f"{name}_gain", value=[2.0], tw=1 if layer is Fir else None)
     offset = Parameter(f"{name}_offset", value=[1.0])
     rate = layer(features=1, kernel=gain, bias=offset)(u)
     model = (
@@ -3035,7 +3038,8 @@ def test_derivative_of_a_signal_from_a_layer_with_parameter_weights(layer):
     # the differences are [3, 2, 4, 6].
     name = f"dlayer_{layer.__name__.lower()}"
     u = Input(f"{name}_u", tw=1)
-    gain = Parameter(f"{name}_gain", value=[2.0])
+    # The kernel of a Fir runs along the window of u, of one sample.
+    gain = Parameter(f"{name}_gain", value=[2.0], tw=1 if layer is Fir else None)
     offset = Parameter(f"{name}_offset", value=[1.0])
     signal = layer(features=1, kernel=gain, bias=offset)(u)
     model = (

@@ -13,7 +13,7 @@ from nnodely.constraints import (
     _loaded,
     _saved,
 )
-from nnodely.core.layer import Layer
+from nnodely.core.layer import Layer, _without_ones
 from nnodely.core.dag import Table
 from nnodely.core.shape import Shape
 from nnodely.core.stream import _object_repr
@@ -687,11 +687,11 @@ class Parameter(_Value):
 
     ``draw`` matters for initializers that scale with the shape they draw,
     as ``"glorot_uniform"`` does. A kernel of 40 filters of 5 samples, drawn
-    one filter at a time, has the scale of a filter of 5 inputs, up to 1.0.
-    Drawn whole, its values stay below 0.16:
+    in pieces of the shape of one filter, has the scale of a filter of 5
+    inputs, up to 1.0. Drawn whole, its values stay below 0.18:
 
-    >>> filters = Parameter("filters", dim=(40, 5, 1), initializer="glorot_uniform", draw=(5, 1))
-    >>> whole = Parameter("whole", dim=(40, 5, 1), initializer="glorot_uniform")
+    >>> filters = Parameter("filters", tw=5, dim=(40, 1), initializer="glorot_uniform", draw=(5, 1))
+    >>> whole = Parameter("whole", tw=5, dim=(40, 1), initializer="glorot_uniform")
     >>> w = Input("w", dim=40, tw=5)
     >>> fir = Fir(kernel=filters, bias=False)(w) + Fir(kernel=whole, bias=False)(w)
     >>> drawn = Modely("draw_demo", inputs=[w], outputs=[Output("f", fir)]).build()
@@ -1205,12 +1205,13 @@ class Constant(_Value):
 
 
 def _check_weight_size(layer_name, label, weight_shape, expected):
-    """Raise unless a weight tensor ``(batch, ...)`` holds the values of a
-    weight of shape ``expected``."""
-    held = math.prod(int(axis) for axis in weight_shape[1:])
-    if held != math.prod(expected):
+    """Raise unless a weight tensor ``(batch, ...)`` has the axes of a weight
+    of shape ``expected``, axes of size 1 aside: the same number of values
+    laid out otherwise would be read as another weight."""
+    axes = tuple(int(axis) for axis in weight_shape[1:])
+    if _without_ones(axes) != _without_ones(expected):
         raise ValueError(
-            f"{layer_name}: its {label} holds {held} values where the input asks "
-            f"for {tuple(expected)}. The weights of a layer fit the input shape "
-            "they were made for."
+            f"{layer_name}: its {label} has the axes {axes} where the input asks "
+            f"for {tuple(expected)}, axes of size 1 aside. The weights of a layer "
+            "fit the input shape they were made for."
         )

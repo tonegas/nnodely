@@ -459,7 +459,9 @@ def test_fir_filters_the_window_at_every_step_of_the_sequence():
     from nnodely import Input, Modely, Output, Parameter
 
     x = Input("fir_x", dim=1, seq=2, tw=3)
-    kernel = Parameter("fir_kernel", value=[[1.0], [10.0], [100.0]])  # (window, 1)
+    kernel = Parameter(
+        "fir_kernel", value=[[1.0], [10.0], [100.0]], tw=3
+    )  # (window, 1)
     out = Fir(features=1, kernel=kernel, bias=False)(x)
     assert out.shape.dimensions == ((2,), 1, (1,))
 

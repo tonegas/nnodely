@@ -798,9 +798,13 @@ def test_linear_takes_its_kernel_and_bias_from_parameters():
 
 def test_linear_rejects_parameters_of_the_wrong_shape():
     x = Input("linear_bad_x", dim=3, tw=1)
-    with pytest.raises(ValueError, match=r"kernel must have the shape \(3, 2\)"):
+    with pytest.raises(
+        ValueError, match=r"kernel is a weight of Shape\(S=\(\), T=None, D=\(3, 2\)\)"
+    ):
         Linear(features=2, kernel=Parameter("linear_bad_w", dim=(2, 3)))([x])
-    with pytest.raises(ValueError, match=r"bias must have the shape \(2,\)"):
+    with pytest.raises(
+        ValueError, match=r"bias is a weight of Shape\(S=\(\), T=None, D=\(2,\)\)"
+    ):
         Linear(features=2, bias=Parameter("linear_bad_b", dim=3))([x])
 
 
@@ -1053,15 +1057,13 @@ def _fir_weights(fir, kernel_shape, bias_shape):
 
 
 def _fir_expected(values, kernel, bias=0.5):
-    """``values [batch, tw, *dim]`` filtered by ``kernel [*dim, tw, out]``
+    """``values [batch, tw, *dim]`` filtered by ``kernel [tw, *dim, out]``
     (or ``[tw, out]``, shared), as ``[batch, *dim, out]``."""
-    values = np.moveaxis(values, 1, -1)
-    out = np.einsum(
-        "b...t,...to->b...o",
-        values,
-        np.broadcast_to(kernel, values.shape[1:] + kernel.shape[-1:]),
-    )
-    return out + bias
+    dim = values.shape[2:]
+    if kernel.ndim == 2:
+        kernel = kernel.reshape(kernel.shape[0], *(1,) * len(dim), kernel.shape[1])
+    kernel = np.broadcast_to(kernel, (values.shape[1], *dim, kernel.shape[-1]))
+    return np.einsum("bt...,t...o->b...o", values, kernel) + bias
 
 
 @pytest.mark.extended
@@ -1098,10 +1100,10 @@ def test_fir_filters_every_element_with_its_own_kernel():
         fir.weights["kernel"].param is not None
         and fir.weights["bias"].param is not None
     )
-    assert tuple(fir.weights["kernel"].param.shape) == (2, 3, 5, 4)
+    assert tuple(fir.weights["kernel"].param.shape) == (5, 2, 3, 4)
     assert tuple(fir.weights["bias"].param.shape) == (2, 3, 4)
 
-    kernel = _fir_weights(fir, (2, 3, 5, 4), (2, 3, 4))
+    kernel = _fir_weights(fir, (5, 2, 3, 4), (2, 3, 4))
     values = np.random.default_rng(3).normal(size=(2, 5, 2, 3)).astype(np.float32)
     result = to_numpy(model({"fir_own_x": values})["fir_own_out"])
 
@@ -1146,7 +1148,7 @@ def test_fir_with_one_channel_keeps_the_dim():
     model = Modely("fir_one_model", inputs=[x], outputs=[Output("fir_one_out", fir)])
     model.build()
 
-    kernel = _fir_weights(fir, (2, 3, 4, 1), (2, 3, 1))
+    kernel = _fir_weights(fir, (4, 2, 3, 1), (2, 3, 1))
     values = np.random.default_rng(5).normal(size=(2, 4, 2, 3)).astype(np.float32)
     result = to_numpy(model({"fir_one_x": values})["fir_one_out"])
 
@@ -1165,7 +1167,7 @@ def test_fir_keeps_the_sequence_axes():
     model.build()
     assert fir.shape.dimensions == ((4,), 1, (2, 3))
 
-    kernel = _fir_weights(fir, (2, 3, 3), (2, 3))
+    kernel = _fir_weights(fir, (3, 2, 3), (2, 3))
     values = np.random.default_rng(1).normal(size=(2, 4, 3, 2)).astype(np.float32)
     result = to_numpy(model({"fir_seq_x": values})["fir_seq_out"])
 
@@ -1268,7 +1270,7 @@ def test_fir_initializers_are_saved_with_the_architecture(tmp_path):
         "fir_init", inputs=[x], outputs=[Output("fir_init_out", fir)]
     ).build()
     np.testing.assert_allclose(
-        to_numpy(fir.weights["kernel"].param), np.ones((2, 4, 3))
+        to_numpy(fir.weights["kernel"].param), np.ones((4, 2, 3))
     )
     np.testing.assert_allclose(
         to_numpy(fir.weights["bias"].param), np.full((2, 3), 0.5)
@@ -1280,7 +1282,7 @@ def test_fir_initializers_are_saved_with_the_architecture(tmp_path):
 
     assert isinstance(restored_fir, Fir)
     np.testing.assert_allclose(
-        to_numpy(restored_fir.weights["kernel"].param), np.ones((2, 4, 3))
+        to_numpy(restored_fir.weights["kernel"].param), np.ones((4, 2, 3))
     )
     np.testing.assert_allclose(
         to_numpy(restored_fir.weights["bias"].param), np.full((2, 3), 0.5)
@@ -1294,13 +1296,13 @@ def test_fir_initializers_are_saved_with_the_architecture(tmp_path):
 
 @pytest.mark.parametrize(
     "shared_kernel, kernel_dim, bias_dim",
-    [(False, (3, 3, 4), (3, 4)), (True, (3, 4), (4,))],
+    [(False, (3, 4), (3, 4)), (True, (4,), (4,))],
 )
 def test_fir_takes_its_kernel_and_bias_from_parameters(
     shared_kernel, kernel_dim, bias_dim
 ):
     x = Input("fir_param_x", dim=3, tw=3)
-    w = Parameter("fir_param_w", dim=kernel_dim)
+    w = Parameter("fir_param_w", tw=3, dim=kernel_dim)
     b = Parameter("fir_param_b", dim=bias_dim)
     fir = Fir(features=4, kernel=w, bias=b, shared_kernel=shared_kernel)([x])
     model = Modely(
@@ -1319,7 +1321,8 @@ def test_fir_takes_its_kernel_and_bias_from_parameters(
     }
 
     # Assigning the Parameters sets the filter.
-    kernel = np.arange(np.prod(kernel_dim), dtype=np.float32).reshape(kernel_dim)
+    kernel = np.arange(3 * np.prod(kernel_dim), dtype=np.float32)
+    kernel = kernel.reshape(3, *kernel_dim)
     assert w.value is not None and b.value is not None
     w.assign(kernel.reshape(w.value.shape) / 10.0)
     b.assign(np.full(b.value.shape, 0.5, dtype=np.float32))
@@ -1334,8 +1337,8 @@ def test_fir_takes_its_kernel_and_bias_from_parameters(
 
 def test_fir_takes_a_parameter_whose_shape_differs_only_by_axes_of_size_one():
     x = Input("fir_ones_x", tw=3)
-    # A matrix value is (dim, tw): (3, 2) here, the (tw, out) kernel.
-    w = Parameter("fir_ones_w", value=[[1.0, 0.0], [0.0, 0.0], [0.0, 2.0]])
+    # (tw, out), where the kernel is (tw, 1, out): the same, axes of size 1 aside.
+    w = Parameter("fir_ones_w", value=[[1.0, 0.0], [0.0, 0.0], [0.0, 2.0]], tw=3)
     fir = Fir(features=2, kernel=w, bias=False)([x])
     model = Modely(
         "fir_ones_model", inputs=[x], outputs=[Output("fir_ones_out", fir)]
@@ -1351,7 +1354,7 @@ def test_fir_takes_a_parameter_whose_shape_differs_only_by_axes_of_size_one():
 def test_firs_given_one_parameter_share_its_weight(tmp_path):
     x = Input("fir_twin_x", tw=3)
     y = Input("fir_twin_y", tw=3)
-    w = Parameter("fir_twin_w", value=np.ones(3))
+    w = Parameter("fir_twin_w", value=np.ones(3), tw=3)
     first = Fir(features=1, kernel=w, bias=False)([x])
     second = Fir(features=1, kernel=w, bias=False)([y])
     model = Modely(
@@ -1395,16 +1398,20 @@ def test_firs_given_one_parameter_share_its_weight(tmp_path):
 def test_fir_rejects_parameters_it_cannot_use():
     x = Input("fir_bad_x", dim=3, tw=3)
     # (tw, out) is the kernel shared by every element, not one per element.
-    with pytest.raises(ValueError, match=r"kernel must have the shape \(3, 3, 4\)"):
-        Fir(features=4, kernel=Parameter("fir_bad_w", dim=(3, 4)))([x])
-    with pytest.raises(ValueError, match=r"bias must have the shape \(3, 4\)"):
+    with pytest.raises(
+        ValueError, match=r"kernel is a weight of Shape\(S=\(\), T=3, D=\(3, 4\)\)"
+    ):
+        Fir(features=4, kernel=Parameter("fir_bad_w", tw=3, dim=(4,)))([x])
+    with pytest.raises(
+        ValueError, match=r"bias is a weight of Shape\(S=\(\), T=None, D=\(3, 4\)\)"
+    ):
         Fir(features=4, bias=Parameter("fir_bad_b", dim=(4,)))([x])
 
 
 @pytest.mark.slow
 def test_fir_trains_the_parameters_it_is_given():
     x = Input("fir_train_x", tw=3)
-    w = Parameter("fir_train_w", value=np.zeros(3))
+    w = Parameter("fir_train_w", value=np.zeros(3), tw=3)
     b = Parameter("fir_train_b", value=[0.0])
     fir = Fir(features=1, kernel=w, bias=b)([x])
     model = Modely(
@@ -1425,7 +1432,7 @@ def test_fir_trains_the_parameters_it_is_given():
 @pytest.mark.parametrize("given", [("kernel",), ("bias",), ("kernel", "bias")])
 def test_fir_with_parameters_round_trips_through_save_and_keras(tmp_path, given):
     x = Input("fir_kept_x", dim=2, tw=3)
-    w = Parameter("fir_kept_w", dim=(2, 3, 4)) if "kernel" in given else None
+    w = Parameter("fir_kept_w", tw=3, dim=(2, 4)) if "kernel" in given else None
     b = Parameter("fir_kept_b", dim=(2, 4)) if "bias" in given else None
     fir = Fir(
         features=4,
@@ -1461,6 +1468,103 @@ def test_fir_with_parameters_round_trips_through_save_and_keras(tmp_path, given)
         rtol=1e-5,
         atol=1e-5,
     )
+
+
+# ---------------------------------------------------------------------------
+# The kernel of a Fir declares its window as T
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "dim, features, shared_kernel, kernel_dim, bias_dim",
+    [
+        ((1,), 1, False, (1,), (1,)),
+        ((1,), 2, False, (2,), (2,)),
+        ((3,), 1, False, (3, 1), (3, 1)),
+        ((3,), 2, False, (3, 2), (3, 2)),
+        ((3,), 2, True, (2,), (2,)),
+        ((2, 3), 2, False, (2, 3, 2), (2, 3, 2)),
+    ],
+)
+def test_the_kernel_of_a_fir_declares_its_window_as_t(
+    dim, features, shared_kernel, kernel_dim, bias_dim
+):
+    x = Input("window_t_x", dim=dim, tw=4)
+    fir = Fir(features=features, shared_kernel=shared_kernel)(x)
+    Modely("window_t", inputs=[x], outputs=[Output("window_t_out", fir)]).build()
+
+    kernel, bias = fir.weights["kernel"], fir.weights["bias"]
+    assert (kernel.shape.tw, kernel.shape.dim) == (4, kernel_dim)
+    assert (bias.shape.tw, bias.shape.dim) == (None, bias_dim)
+    assert tuple(to_numpy(kernel.param).shape) == (4, *kernel_dim)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: Parameter("no_window_k", value=[[0.5], [0.5]]),
+        lambda: Constant("no_window_k", value=[[0.5], [0.5]]),
+    ],
+)
+def test_a_kernel_without_its_window_is_refused(make):
+    x = Input("no_window_x", tw=2)
+    with pytest.raises(
+        ValueError,
+        match=r"no_window: kernel is a weight of Shape\(S=\(\), T=2, D=\(1,\)\), "
+        r"axes of size 1 aside, got the (Parameter|Constant) 'no_window_k'\. "
+        r"It is of Shape\(S=\(\), T=None, D=\(2, 1\)\): declare it with tw=2\.",
+    ):
+        Fir(kernel=make(), bias=False, name="no_window")(x)
+
+
+def test_a_kernel_declared_with_the_window_among_its_dim_is_refused():
+    # As 2.0 asked for it: (*dim, window, features), all of them dim.
+    v = Input("old_layout_v", dim=3, tw=4)
+    with pytest.raises(ValueError, match=r"declare it with tw=4"):
+        Fir(features=2, kernel=Parameter("old_layout_k", dim=(3, 4, 2)))(v)
+
+
+def test_a_kernel_of_another_window_is_refused():
+    x = Input("other_window_x", tw=4)
+    with pytest.raises(
+        ValueError,
+        match=r"kernel is a weight of Shape\(S=\(\), T=4, D=\(1,\)\), .*"
+        r"It is of Shape\(S=\(\), T=3, D=\(1,\)\)\.$",
+    ):
+        Fir(kernel=Parameter("other_window_k", tw=3, dim=1))(x)
+
+
+def test_the_values_of_a_kernel_are_laid_out_sample_first():
+    v = Input("sample_first_v", dim=2, tw=3)
+    # k[t, feature, channel]: 3 samples of 2 features, 2 channels each.
+    k = np.arange(12, dtype=np.float32).reshape(3, 2, 2) / 10.0
+    kernel = Parameter("sample_first_k", value=k, tw=3, dim=(2, 2))
+    fir = Fir(features=2, kernel=kernel, bias=False)(v)
+    model = Modely(
+        "sample_first", inputs=[v], outputs=[Output("sample_first_out", fir)]
+    ).build()
+
+    values = np.random.default_rng(11).normal(size=(5, 3, 2)).astype(np.float32)
+    result = to_numpy(model({"sample_first_v": values})["sample_first_out"])
+    expected = np.einsum("bte,tec->bec", values, k)
+    np.testing.assert_allclose(result[:, 0], expected, rtol=1e-5, atol=1e-5)
+
+
+def test_values_given_as_a_kernel_make_a_parameter_with_its_window():
+    x = Input("values_window_x", tw=3)
+    fir = Fir(kernel=[[0.1], [0.2], [0.3]], bias=False, name="values_window")(x)
+    kernel = fir.weights["kernel"]
+    assert kernel.name == "values_window_kernel"
+    assert (kernel.shape.tw, kernel.shape.dim) == (3, (1,))
+
+
+def test_fir_impl_refuses_a_kernel_laid_out_otherwise():
+    from nnodely.layers.fir import FirImpl
+
+    # The kernel of 2.0, (dim, window, features), holds the values a
+    # (window, dim, features) kernel does: it is refused rather than misread.
+    with pytest.raises(ValueError, match=r"its kernel has the axes \(3, 4, 2\)"):
+        FirImpl(features=2).build([(None, 4, 3), (1, 3, 4, 2), (1, 3, 2)])
 
 
 # ---------------------------------------------------------------------------
@@ -1789,14 +1893,16 @@ def test_a_weight_given_as_values_starts_from_them_and_trains():
 def test_a_weight_given_as_values_has_the_shape_of_the_weight():
     x = Input("values_shape_x", dim=1, tw=3)
     with pytest.raises(
-        ValueError, match=r"values_shape: kernel must have the shape \(3, 2\)"
+        ValueError,
+        match=r"values_shape: kernel is a weight of Shape\(S=\(\), T=3, D=\(2,\)\), "
+        r"axes of size 1 aside, got \[0\.1, 0\.2, 0\.3\]\. It holds 3 values, not 6\.",
     ):
         Fir(features=2, kernel=[0.1, 0.2, 0.3], name="values_shape")(x)
 
 
 def test_a_constant_weight_is_fixed_and_is_no_parameter(tmp_path):
     x = Input("fixed_x", dim=1, tw=3)
-    k = Constant("fixed_k", value=[[1.0], [2.0], [3.0]])
+    k = Constant("fixed_k", value=[[1.0], [2.0], [3.0]], tw=3)
     b = Constant("fixed_b", value=[10.0])
     fir = Fir(kernel=k, bias=False, name="fixed_fir")
     linear = Linear(

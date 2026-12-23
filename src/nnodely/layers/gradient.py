@@ -275,7 +275,7 @@ class Gradient(Layer):
     The derivative of a filter with respect to its window is its kernel:
 
     >>> w = Input("w", tw=2)
-    >>> filtered = Fir(kernel=Parameter("k", value=[[3.0], [5.0]]), bias=False)(w)
+    >>> filtered = Fir(kernel=Parameter("k", value=[[3.0], [5.0]], tw=2), bias=False)(w)
     >>> model = Modely("fir", inputs=[w], outputs=[Output("g", Gradient(wrt=w)(filtered))])
     >>> keras.ops.convert_to_numpy(model.build()({"w": np.array([[[1.0], [2.0]]])})["g"])
     array([[[3.],
