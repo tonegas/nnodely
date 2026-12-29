@@ -21,7 +21,7 @@ Use this order:
 1. **The lifecycle order is fixed:** declare streams → `Modely(name, inputs, outputs)` (rolled out by `.loop()`, §10.2) → `minimize(...)` → `build()` → `DataLoader(model, ...)` → `train` / `validate` / `model(...)` / export. `DataLoader`, `train`, `validate`, inference and export all need a built model. Objectives must be declared **before** `build()`. `build()` returns the model, so `Modely(...).build()` chains.
 2. **`Input(name, *, dim=None, seq=None, tw=None)`**: all keyword-only, so `Input("x", 3)` is an error. An Input is **declared once with the shape of its data and never changes**. `tw` is its window: `tw=n` the last `n` samples up to the current one, `tw=(past, future)` adds future samples, `T = past + future`. `seq` is its sequence, the axes outside the window (§3): `Input("s", seq=H, tw=1)`, `-1` or `"dyn"` for a dynamic length; **a sequence needs a window** (`ValueError` otherwise). `dim` is one feature by default, each axis at least 1 (`dim=0` or `dim=()` raise `ValueError`). A `Parameter` / `Constant` declares `seq`, `tw` and `dim` by the same rules (§5).
 3. **Without `tw` an Input has no tw axis**: one value per sample, `Shape(S=(), T=None, D=dim)`, data `(batch, *dim)`. There is no `sw()`, `next()` or `last()` on an Input [verified]: layers take what they need of its window, `TimeSelect(-1)(x)` the newest sample (`T=1`; `keep_tw=False` drops the window), `TimeRange(0, n)(x)` a part. To read a signal both through a window and as one sample, declare the union window and select: `x = Input("x", tw=(5, 1))`, `TimeRange(0, 5)(x)` the past, `TimeSelect(-2)(x)` the current sample, `TimeSelect(-1)(x)` the next one.
-4. **Stream operators:** `+ - * / ** %` work between streams and Python numbers, either side (`2 ** x`, `1.0 - x`); `%` takes the sign of the divisor, as Python's does. `-x` is `Negative()(x)`, `abs(x)` is `Abs()(x)`, `+x` is `x`; numbers become `Constant`s without a window, applied to every sample. Every stream follows the same rule, an Input, a relation, a number, a Parameter or a Constant: windows must be equal, or one of them absent, which applies to every sample of the other's; a single sample, `T=1`, is a window like any other and does not combine with a longer one (§3). Not supported: `@`, indexing `x[0]`, comparisons. For indexing use `Select` / `Range` (dim), `TimeSelect` / `TimeRange` (window) or `SeqSelect` / `SeqRange` (sequence).
+4. **Stream operators:** `+ - * / ** %` work between streams and Python numbers, either side (`2 ** x`, `1.0 - x`); `%` takes the sign of the divisor, as Python's does. `-x` is `Negative()(x)`, `abs(x)` is `Abs()(x)`, `+x` is `x`; numbers and NumPy arrays become `Constant`s without a window, applied to every sample, on either side (`k * x` with `k` an array is a stream). `a @ b` is the matrix product, `MatMul()([a, b])`, as `numpy.matmul` multiplies the dim axes (a vector is a row on the left, a column on the right; two vectors give `D=(1,)`); `x.T` is `Transpose()(x)`, the last two dim axes swapped. Every stream follows the same rule, an Input, a relation, a number, a Parameter or a Constant: windows must be equal, or one of them absent, which applies to every sample of the other's; a single sample, `T=1`, is a window like any other and does not combine with a longer one (§3). Not supported: indexing `x[0]`, comparisons, functions of NumPy (`np.sin(x)` raises `TypeError`: use `Sin()(x)`). For indexing use `Select` / `Range` (dim), `TimeSelect` / `TimeRange` (window) or `SeqSelect` / `SeqRange` (sequence).
 5. **Objective targets** (`minimize(name, source, target, loss)`). `target` is one of:
    (a) an `Input` (`Input("y", tw=1)`, its current sample, or `Input("y", seq=H, tw=1)` for a trajectory), or a part of its window (`TimeSelect(-1)(y)` of `Input("y", tw=(1, 1))`, the next sample);
    (b) any stream computed from the data, such as `Sin()(y)` or `y * 2` [verified: the loss is computed against `sin(y)` and `2y`];
@@ -156,7 +156,8 @@ from nnodely import (
     # fuzzy / lookup
     Fuzzify, Triangular, Rectangular, Gaussian, Interpolation, KerasFunction,
     # dim axes / window / sequence axes
-    Select, Range, Concatenate, Sum, Mean, Max, Min, Norm, Cross,
+    Select, Range, Concatenate, Reshape, Flatten, Transpose,
+    Sum, Mean, Max, Min, Norm, Cross, MatMul,
     TimeSelect, TimeRange, TimeConcatenate, TimeReverse,
     SeqSelect, SeqRange, SeqConcatenate, SeqStack, SeqReverse,
     # calculus / recurrence
@@ -167,11 +168,20 @@ from nnodely import (
     Sin, Cos, Tan, Asin, Acos, Atan, Atan2, Sinh, Cosh, Asinh, Acosh, Atanh,
     Exp, Log, Log10, Log2, Sqrt, Square, Abs, Floor, Ceil, Round,
     Deg2Rad, Rad2Deg, Sign, Negative, Clamp, Maximum, Minimum,
+    # rotations and rigid transforms (§6.6)
+    Skew, EulerToRot, RotToEuler, QuatToRot, RotToQuat, RotVecToRot,
+    RpToTrans, TransToRp, TransInv, Adjoint,
     # option enums (StrEnum: a member or its string, rule 27)
     IntegrationMethod, InterpolationMode, MembershipName,
     EquationFunction, OnShort,
 )
 from nnodely import constraints as C                          # Parameter(..., constraint=C.Interval(0, 1))
+# Domain packages: their names are imported from the package, never from nnodely
+from nnodely.robotics import (                                # §11.3
+    RobotDef, Robot, InverseDynamics, ForwardDynamics, MassMatrix, BiasForce, CoriolisTerm,
+    GravityTerm, Regressor, CenterOfMass, CenterOfMassJacobian, ForwardKinematics, Jacobian,
+    JacobianDot, FrameVelocity, FrameAcceleration, FrameAxes, Imu,
+)
 # Not exported at top level:
 from nnodely.core.layer import Layer, Identity                # base class for custom layers
 from nnodely.core.results import ValidationResult
@@ -215,7 +225,7 @@ Install: `pip install "nnodely[torch]"` (or `[tensorflow]` / `[jax]`): each back
 Configure first, then call on a stream or a list of streams:
 - `Linear(features=4)([s])` and `Linear(features=4)(s)` are both accepted.
 - Multi-input layers take a list: `Concatenate()([a, b])`.
-- A layer whose constructor takes only `name` (`Sin Cos Tan Asin Acos Atan Atan2 Sinh Cosh Asinh Acosh Atanh Exp Log Log10 Log2 Sqrt Square Abs Floor Ceil Round Deg2Rad Rad2Deg Sign Negative Maximum Minimum Sigmoid Tanh Swish Softplus TimeConcatenate TimeReverse`) can be applied as it is created: `Sin(x)` is `Sin()(x)`, `Atan2([y, x])` is `Atan2()([y, x])`, `Maximum([a, b])` is `Maximum()([a, b])`; two streams go in a list, since a second positional argument is read as the name (`Maximum(a, b)` raises an obscure `AttributeError`). A string first argument is still the name: `Sin("s")` configures. For a named layer write `Sin(name="s")(x)`. Layers with settings (`ReLU`, `Softmax`, `Sum`, `Norm`, `Cross`, `Clamp`, `Linear`, ...) are always configured first.
+- A layer whose constructor takes only `name` (`Sin Cos Tan Asin Acos Atan Atan2 Sinh Cosh Asinh Acosh Atanh Exp Log Log10 Log2 Sqrt Square Abs Floor Ceil Round Deg2Rad Rad2Deg Sign Negative Maximum Minimum MatMul Sigmoid Tanh Swish Softplus TimeConcatenate TimeReverse Flatten Skew QuatToRot RotToQuat RotVecToRot RpToTrans TransToRp TransInv Adjoint`) can be applied as it is created: `Sin(x)` is `Sin()(x)`, `Atan2([y, x])` is `Atan2()([y, x])`, `Maximum([a, b])` is `Maximum()([a, b])`; two streams go in a list, since a second positional argument is read as the name (`Maximum(a, b)` raises an obscure `AttributeError`). A string first argument is still the name: `Sin("s")` configures. For a named layer write `Sin(name="s")(x)`. Layers with settings (`ReLU`, `Softmax`, `Sum`, `Norm`, `Cross`, `Clamp`, `Linear`, `Transpose`, `EulerToRot`, ...) are always configured first.
 - `LocalModel` takes the inputs and a list of activations: `LocalModel(...)(inputs, activations)`.
 - Every setting is checked where the layer is configured, and a refusal reads `<Layer>: <setting> is <what it must be>, got <value>.`: a wrong type raises `TypeError`, a value out of range `ValueError`. An integer setting (`features`, `idx`, `axis`, `tw`, `substeps`, ...) takes an `int` or a NumPy integer, never a float, even `2.0`, nor a bool; a flag (`keep_dim`, `shared_kernel`, `normalize`, ...) takes `True` or `False` only; a number setting takes a Python or NumPy number, never nan. A `name` is a non-empty string without `/` [verified].
 
@@ -265,6 +275,10 @@ Legend: **in → out** gives semantic shapes `(*seq, tw, *dim)`. `d` = dim, `S` 
 | `Select(idx, axis=0, keep_dim=False)` | Picks one index on a dim axis, **the axis dropped**: `D=(4, 3)` → `D=(3,)`; `keep_dim=True` keeps it with length 1, `D=(1, 3)`. A stream always has a dim, so a vector gives `D=(1,)` either way. Negative idx allowed; an index out of range raises. |
 | `Range(start, end, axis=0)` | Slice `[start, end)` on a dim axis. |
 | `Concatenate(axis=0)([a, b, ...])` | Concatenates along a dim axis. The inputs must have the same sequence and window; a single sample (`T=1`) or a value without a window (a Parameter, a number) is repeated along those of the others; a stream without a window read from data does not join one with a window [verified]. |
+| `Reshape(dim)` | The values of each sample in other dim axes, row by row; one size may be `-1`: `D=(2, 3)` → `Reshape((3, 2))`. No transpose. |
+| `Flatten()` | `Reshape(-1)`: `D=(2, 3)` → `D=(6,)`. |
+| `Transpose(axes=None)`, `x.T` | Swaps the last two dim axes, or orders them all as `axes`. A vector has none to swap and raises: `v @ A` and `A @ v` need no transpose. |
+| `MatMul()([a, b])`, `a @ b` | The matrix product of the dim axes, as `numpy.matmul`; two vectors give `D=(1,)`. |
 | `TimeSelect(idx, keep_tw=True)` | One sample of the window, **kept with length 1** (`-1` = newest sample): `T=5` → `T=1`. `keep_tw=False` drops the window, `T=None`, so the sample applies to every sample of a window it is combined with. Negative idx counts from the end. |
 | `TimeRange(start, end)` | Slice `[start, end)` of the window, kept; `None` leaves a bound open, negative bounds count from the end. |
 | `TimeConcatenate()([a, b, ...])` | Joins along the window: `T=2` + `T=3` → `T=5`; the sequence and dim must match. |
@@ -277,7 +291,21 @@ Legend: **in → out** gives semantic shapes `(*seq, tw, *dim)`. `d` = dim, `S` 
 
 The `Time*` layers act on the window, `T`, of which a stream has one: they take no `axis` and keep it, but for `TimeSelect(keep_tw=False)`, which drops it. The `Seq*` layers act on a sequence axis, their `axis` counted **outermost first**: `0`, the default, is the rollout of the outermost (last applied) `Loop`. On `s` with `S=(3, 5), T=1` [verified]: `SeqSelect(-1)` → `S=(5,), T=1`, `SeqSelect(0, axis=1)` → `S=(3,), T=1`, `SeqRange(1, 3)` → `S=(2, 5), T=1`, `SeqRange(1, 3, axis=1)` → `S=(3, 2), T=1`, `SeqRange(1, 2)` → `S=(5,), T=1`, `SeqStack()([s, s])` → `S=(2, 3, 5), T=1`, `SeqStack(axis=-1)([s, s])` → `S=(3, 5, 2), T=1`, `SeqConcatenate()([s, s])` → `S=(6, 5), T=1`, `TimeConcatenate()([s, s])` → `S=(3, 5), T=2`. A selected sample, `T=1`, does not broadcast along a longer window: `w - TimeSelect(-1)(w)` raises; without its window it does: `w - TimeSelect(-1, keep_tw=False)(w)` subtracts the newest sample from each. `SeqSelect(-1)` on a collected trajectory gives a stream that a `Loop` can feed back into an input without that sequence axis. There is no layer that reshapes or transposes. Write a custom layer (§16) if one is needed.
 
-### 6.6 Calculus and recurrence
+### 6.6 Rotations and rigid transforms
+On the last dim axes: a stack `(k, ...)`, the window and the sequence are kept. No weights: feed them a `Parameter` to train one. Angles in radians.
+| Signature | Effect |
+|---|---|
+| `EulerToRot(axes="xyz")` / `RotToEuler(axes="xyz")` | `(n,)` angles → `(3, 3)`, and back to `(3,)`. `axes` as in SciPy: lower case fixed axes, upper case those of the body, never mixed. `"xyz"` is roll, pitch, yaw, `Rz(yaw) Ry(pitch) Rx(roll)`. `EulerToRot("z")` takes one angle, `D=(1,)`; `RotToEuler` always three axes. At pitch ±90° the angles still give `R` back, but their gradient is not finite: train on `R` or on `RotToQuat`. |
+| `QuatToRot()` / `RotToQuat()` | `(4,)` ↔ `(3, 3)`. The order is always **`w, x, y, z`**; reorder ROS/SciPy data with `Concatenate()([Select(3)(q), Range(0, 3)(q)])`. `QuatToRot` divides by the norm, so a trained quaternion needs no constraint (start from `[1, 0, 0, 0]`, never zeros); `RotToQuat` gives norm 1 and `w >= 0`. |
+| `RotVecToRot()` | `(3,)` axis times angle → `(3, 3)`; gradient finite at zero. |
+| `Skew()` | `(3,)` → `(3, 3)`, `Skew()(a) @ b` = `a × b`. |
+| `RpToTrans()([R, p])` / `TransToRp()(T)` | `(3, 3)`, `(3,)` → `(4, 4)`; `R, p = TransToRp()(T)` returns two streams (`name="T"` names them `T_R`, `T_p`). |
+| `TransInv()` | The inverse of a rigid `(4, 4)`; that of a rotation is `R.T`. |
+| `Adjoint()` | `(4, 4)` pose of b in a → `(6, 6)`: `V_a = Ad @ V_b`, `F_b = Ad.T @ F_a`, linear part first. |
+
+Compose with `@`: `T1 @ T2`, `R @ v`, `R.T @ v`.
+
+### 6.7 Calculus and recurrence
 See §10 (`Modely.loop` and `Input.feedback`, `Buffer`, `Loop`) and §11 (`Gradient`, `DerivativeStep`, `Derivative`, `IntegrateStep`, `Integrate`).
 
 ---
@@ -448,6 +476,15 @@ msd = Modely("msd", inputs=[F, x], outputs=[Output("x", x_next)]).loop()
 - **Rules** (each a `ValueError` naming what to do): every `Integrate` and `Derivative` of a rollout has the same `dt`, a number or one stream, which a method of several stages does not compute from an integrated state; the result of an `Integrate` of several stages is one `Output` and nothing else reads it (the rates read the state; by EULER any stream reads it); a rate integrated by a method of several stages reads no state integrated by another method (EULER may read the others); a state with `tw > 1` (a delay) is EULER only; a model of one step, not rolled out, refuses a method of several stages when called, validated, trained or exported. One-step training on measured states: `model.loop(seq=1)` (recipe R2) [verified].
 - **Computing after the integration, and a digital controller** (the result of a multi-stage `Integrate` is an output only): integrate in a model of its own, `plant`, and use it in the model that computes with its values. *Post-processing* (readouts, losses, any function of the trajectory): roll it out and call it as a block, `p_traj, v_traj = plant.loop(seq=n)([push, p_start, v_start])`, then `0.5 * v_traj * v_traj` in the calling model; hidden states of the plant are fine [verified on TensorFlow]. *Digital controller* (a value computed from the end of the step goes back into the plant at the next step): roll the plant one step inside a model rolled out step by step, `step = Loop(f=plant, init={p: position, v: velocity}, seq=1, collect=False)({u: command})`, `p_end = step["p_next"]` an ordinary stream, `position.feedback(p_end)`, then `.loop()` [verified: values equal to hand RK4 on TensorFlow; ONNX and Gradient on the three backends; training and save/load on TensorFlow]. What the plant reads (`command`, computed from the states at the start of the step) is held through the stages: sampled and held [verified on TensorFlow]. In this form the plant's states must be declared: the one-step `Loop` starts each from `init` at every call, so a hidden state inside the plant (`hidden=True`, the past of `Derivative`/`Buffer`) restarts every step [verified on TensorFlow]; keep it in the outer model. Speed equals one model on TensorFlow/JAX and is ~2x on PyTorch with a heavy readout [verified]. `docs/guide/physics.rst` Step 6.
 - Cost: a step evaluates the model once per stage and substep, and keeps that many values for the gradient.
+
+### 11.3 Robotics (`nnodely.robotics`): a fixed-base arm whose physical parameters are weights
+- **Imports**: every name of this section from `nnodely.robotics` (`from nnodely.robotics import Robot`), not from `nnodely`.
+- **Description**: `d = RobotDef.from_urdf(path_or_text, joints=None)` (joints: the degrees of freedom, in the order of the joint streams; the other movable joints stay at zero) or `d = RobotDef.from_types("RRP", base=None, ee=None)` (R revolute, P prismatic, each about the z axis of its frame; frames `base`, `link1`..., `ee`; joints `joint1`...). `RobotDef(...)` itself raises `TypeError`. NumPy data only: `d.joints`, `d.links` (frames, root first), `d.bodies`, `d.types`, `d.ndof`, nominal `d.rotation (rows,3,3)`, `d.translation (rows,3)`, `d.mass (n,)`, `d.com (n,3)`, `d.inertia (n,6)` = `(ixx, ixy, ixz, iyy, iyz, izz)` about the centre of mass, `d.inertial_params (n,10)`. Rename with `d.links = [...]` / `d.joints = [...]` before any `Robot` is made of `d` (after: `ValueError`).
+- **Parameters**: `robot = Robot(d, rotation=None, translation=None, mass=None, com=None, inertia=None, gravity=(0, 0, -9.81), name=None)`. Each one as the kernel of a `Fir`: a `Parameter`/`Constant` used as is, values start a Parameter `<name>_<label>` with the default constraint, `None` the default. Defaults: URDF geometry `Constant`, joint-types geometry `Parameter` (`C.Rotation()`) started a small random step away (seeded by `set_seed`); bodies `Parameter`s with `C.Positive(eps=1e-6)` masses and `C.Inertia()` inertias. `robot.nominal_mass` etc. are Constants (priors: `model.minimize("prior", robot.mass, robot.nominal_mass)`). `robot.inertial_params` is a stream `D=(n,10)`. Layers built on one robot share its parameters.
+- **Layers** (joint streams `D=(ndof,)`, any window/sequence; a list in the order shown or a dict by name; every layer also takes `rotation=`, `translation=` and, for dynamics, `mass=`, `com=`, `inertia=` to override the robot's for that layer): `InverseDynamics(robot)([q, qd, qdd])` → torques; `ForwardDynamics(robot)([q, qd, tau])` → `qdd`; `MassMatrix(robot)(q)` `(n,n)`; `BiasForce(robot)([q, qd])`; `CoriolisTerm(robot)([q, qd])`; `GravityTerm(robot)(q)`; `Regressor(robot)([q, qd, qdd])` `(n,10n)` with `Y @ Flatten()(robot.inertial_params)` = torques; `CenterOfMass(robot)(q)` `(3,)`; `CenterOfMassJacobian(robot)(q)` `(3,n)`.
+- **Frame layers** `(robot, frame, point=None, reference=None, ...)`: `ForwardKinematics` (`q` → `(4,4)`), `Jacobian` (`q` → `(6,n)`, linear rows first), `JacobianDot` (`[q, qd]` → `(6,n)`), `FrameVelocity` (`[q, qd]` → `(6,)`), `FrameAcceleration` (`[q, qd, qdd]` → `(6,)`, the point's acceleration, centripetal included), `Imu(robot, frame, point=None)` (`[q, qd, qdd]` → `(6,)`: gyro, then accelerometer = acceleration minus gravity, in the frame's axes). `point=`: values `(3,)` or `(k,3)` (a trainable Parameter `<layer>_point`), a Parameter or a Constant; a computed stream raises `TypeError` (compose `R @ r + p` instead); k points prefix `D` with `k`. `reference=`: the motion relative to another frame, in its axes. `axes=FrameAxes.FRAME` (`"frame"`) on `FrameVelocity`/`FrameAcceleration`: in the axes of the frame. An unknown frame raises `ValueError` listing `robot.links`.
+- **Poses**: split them with `R, p = TransToRp()(ForwardKinematics(robot, "ee")(q))`, not by indexing (§6.6).
+- **Identification**: minimize torques (`InverseDynamics`), poses (`ForwardKinematics` + `TransToRp`, gains `1/σ²`), or IMU readings; full batches with `keras.optimizers.schedules.CosineDecay` train in seconds. Combinations of parameters no measurement sees keep their start. `docs/packages/robotics/guide.rst`, `docs/packages/robotics/tutorial.ipynb`.
 
 ---
 
@@ -817,8 +854,10 @@ src/nnodely/
   layers/{parameter,output}.py   parameter.py: _Value, Parameter, Constant
   layers/arithmetic.py   the elementwise operations and reductions: UnaryOp (base of Exp, Log, Sin, ...; Keras layer UnaryOpImpl),
                          BinaryOp Add/Subtract/Multiply/Divide/Power/Mod (what a stream's operators make; BinaryOpImpl aligns the
-                         operands), Maximum/Minimum, Cross, Clamp, Sum/Mean/Max/Min/Norm; every Impl resolves its operation by name
+                         operands), Maximum/Minimum, Cross, MatMul, Clamp, Sum/Mean/Max/Min/Norm; every Impl resolves its operation by name
                          once (_operation: _OPERATIONS for rad2deg and norm, else keras.ops), an unknown one refused there
+  layers/reshape.py      Reshape, Flatten, Transpose (dim axes)
+  layers/transforms.py   rotations and rigid transforms, and the private spatial algebra the robotics package computes with
   layers/gradient.py     Gradient (autodiff dispatch per backend; the relation's sub-graph re-evaluated as a keras.Model)
   layers/calculus.py     with respect to time: IntegrationMethod and the Butcher tableaux (_integration_step, which LoopImpl
                          runs per stage), IntegrateStep (cumulative Euler operator matrix; init added after it; dt a number or a
@@ -830,10 +869,13 @@ src/nnodely/
                          LoopImpl (tf.while_loop on TensorFlow, keras.ops.scan elsewhere); the outputs of a Loop of
                          several are Outputs (Output._of_loop) with a _loop_index: the builder takes their tensor
                          from the list the rollout returns, with no Keras layer of their own
+  robotics/              the domain package nnodely.robotics (rules in .agents/architecture.md): description (RobotDef), robot (Robot),
+                         algorithms (Newton-Euler, articulated body, composite rigid body), base, dynamics, kinematics,
+                         center_of_mass, sensors (Imu)
   utils/                 printers, html_export (+ templates/graph.html, logo.png), validation_plot,
                          random (set_seed), utils (loss/optimizer resolution, MaskedLoss)
 tests/                   pytest; fast suite `-m "not slow"`; another backend with KERAS_BACKEND=torch or jax; KERAS_BACKEND defaults to tensorflow
-docs/                    Sphinx user guide (getting_started, guide/*.rst, api/*.rst); tutorial/*.ipynb, 13 notebooks
+docs/                    Sphinx user guide (getting_started, guide/*.rst, api/*.rst, packages/<name>/); tutorial/*.ipynb, 13 notebooks, and those of the packages,
                          rendered by myst-nb with their saved outputs (nb_execution_mode = "off": run them before committing)
 ```
 Mechanics worth knowing:

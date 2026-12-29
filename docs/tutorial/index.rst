@@ -10,7 +10,9 @@ TensorFlow or PyTorch).
 
 The first five follow the life of a model, from its design to its export: read
 them in order. The others each go through one family of layers, or one way of
-modelling, and can be read in any order once the first five are known.
+modelling, and can be read in any order once the first five are known. The
+tutorials of a field of application, such as robotics, are with its
+:doc:`package <../packages/index>`.
 
 .. toctree::
    :maxdepth: 1

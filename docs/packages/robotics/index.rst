@@ -45,4 +45,6 @@ that holds it horizontal, :math:`m g l`:
 .. toctree::
    :maxdepth: 2
 
+   guide
+   tutorial
    reference
