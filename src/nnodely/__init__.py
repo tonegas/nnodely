@@ -358,6 +358,18 @@ from nnodely.layers.arithmetic import (
     Sum,
     Negative,
 )
+from nnodely.layers.transforms import (
+    Adjoint,
+    EulerToRot,
+    QuatToRot,
+    RotToEuler,
+    RotToQuat,
+    RotVecToRot,
+    RpToTrans,
+    Skew,
+    TransInv,
+    TransToRp,
+)
 from nnodely import constraints
 from nnodely.constraints import ConstraintMethod
 
@@ -459,6 +471,16 @@ __all__ = [
     "Norm",
     "Cross",
     "MatMul",
+    "Skew",
+    "RpToTrans",
+    "TransToRp",
+    "TransInv",
+    "Adjoint",
+    "EulerToRot",
+    "RotToEuler",
+    "QuatToRot",
+    "RotToQuat",
+    "RotVecToRot",
 ]
 
 # The splash, in a terminal or a notebook: NNODELY_SPLASH=0 turns it off.

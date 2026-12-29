@@ -1,4 +1,5 @@
 from nnodely import (
+    Adjoint,
     Gaussian,
     Rectangular,
     Triangular,
@@ -18,6 +19,7 @@ from nnodely import (
     Gradient,
     ELU,
     EquationLearner,
+    EulerToRot,
     Exp,
     Floor,
     Fuzzify,
@@ -40,9 +42,15 @@ from nnodely import (
     LocalModel,
     PReLU,
     Parameter,
+    QuatToRot,
     Reshape,
     Range,
     ReLU,
+    RotToEuler,
+    RotToQuat,
+    RotVecToRot,
+    RpToTrans,
+    TransInv,
     TimeConcatenate,
     TimeRange,
     TimeSelect,
@@ -247,6 +255,24 @@ def _matrix_model():
     ).build()
 
 
+def _rotation_model():
+    rpy = Input("onnx_rotation_rpy", dim=3)
+    R = EulerToRot()(rpy)
+    T = RpToTrans()([R, rpy])
+    return Modely(
+        "onnx_rotation",
+        inputs=[rpy],
+        # Declared in name order until the TODO in _set_onnx_io_names is done.
+        outputs=[
+            Output("onnx_rotation_adjoint", Adjoint()(TransInv()(T))),
+            Output("onnx_rotation_angles", RotToEuler("ZXZ")(R)),
+            Output("onnx_rotation_matrix", R),
+            Output("onnx_rotation_quaternion", RotToQuat()(RotVecToRot()(rpy))),
+            Output("onnx_rotation_turned", QuatToRot()(RotToQuat()(R))),
+        ],
+    ).build()
+
+
 def _local_model():
     x = Input("onnx_local_x", dim=1, tw=1)
     activation_input = Input("onnx_local_activation", dim=1, tw=1)
@@ -374,6 +400,7 @@ def _seq_ops_model():
                 "onnx_matrix_v": [[1.0, -2.0, 0.5]],
             },
         ),
+        (_rotation_model, {"onnx_rotation_rpy": [[0.3, -0.4, 1.2]]}),
         (
             _local_model,
             {

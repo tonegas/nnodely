@@ -154,6 +154,41 @@ They reduce the features of every sample.
    Cross
    MatMul
 
+Rotations and rigid transforms
+------------------------------
+
+They work on the last dim axes, for every element of a stack.
+
+.. rubric:: Rotations
+
+The rotation matrix of Euler angles, a quaternion or a rotation vector, the
+angles and the quaternion of a rotation, and the matrix of a cross product.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   EulerToRot
+   RotToEuler
+   QuatToRot
+   RotToQuat
+   RotVecToRot
+   Skew
+
+.. rubric:: Transforms
+
+A homogeneous transform, built, taken apart and inverted, and the matrix that
+moves velocities and forces with it.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   RpToTrans
+   TransToRp
+   TransInv
+   Adjoint
+
 Calculus
 --------
 

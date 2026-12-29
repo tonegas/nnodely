@@ -44,6 +44,20 @@ All notable changes to nnodely are recorded here. The format follows
   other axes, row by row, with `-1` for one axis; `Flatten()` is
   `Reshape(-1)`; `Transpose` swaps the last two axes, or orders them as
   `axes`. `x.T` is `Transpose()(x)`.
+- **`RpToTrans`, `TransToRp`, `TransInv` and `Adjoint`**, on homogeneous
+  transforms: the transform of a rotation and a translation, its two parts,
+  `R, p = TransToRp()(T)`, its inverse, and the 6x6 matrix that moves
+  velocities and forces from one frame to another, linear part first.
+- **`EulerToRot` and `RotToEuler`**: the rotation matrix of Euler angles, and
+  the angles of a rotation. The default is roll, pitch and yaw, as in a URDF;
+  `axes` gives another sequence, written as in SciPy: `"ZXZ"` about the axes
+  of the body, `"zxz"` about the fixed ones. `EulerToRot("z")` turns about one
+  axis.
+- **`QuatToRot` and `RotToQuat`**: the rotation matrix of a quaternion, of any
+  norm, and the unit quaternion of a rotation. The order is w, x, y, z, as in
+  MATLAB and PX4: reorder the x, y, z, w of ROS and SciPy.
+- **`RotVecToRot` and `Skew`**: the rotation matrix of an axis times an angle,
+  and the skew-symmetric matrix of a vector, whose exponential it is.
 
 ### Changed
 
