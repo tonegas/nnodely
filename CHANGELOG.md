@@ -33,6 +33,17 @@ All notable changes to nnodely are recorded here. The format follows
   fixed weight that `model.parameters` does not list, **or the values the
   weight starts from**, a number, a list or an array, made into the
   Parameter `<layer>_kernel` or `<layer>_bias`, which trains.
+- **`MatMul`, the matrix product of two streams, `a @ b`**, as
+  `numpy.matmul` multiplies their dim axes: the last two are matrices, the
+  axes before them stacks, and a vector is a row on the left and a column on
+  the right. Two vectors give their dot product, `D=(1,)`. The window and the
+  sequence combine as for the other operators: `R @ p`, with `R` a
+  Parameter, multiplies every sample of `p`.
+- **`Reshape(dim)`, `Flatten()` and `Transpose(axes)`** rearrange the dim
+  axes of a stream, every sample by itself: `Reshape` puts the values in
+  other axes, row by row, with `-1` for one axis; `Flatten()` is
+  `Reshape(-1)`; `Transpose` swaps the last two axes, or orders them as
+  `axes`. `x.T` is `Transpose()(x)`.
 
 ### Changed
 

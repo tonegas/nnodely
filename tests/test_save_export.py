@@ -34,11 +34,13 @@ from nnodely import (
     Negative,
     Output,
     Fir,
+    Flatten,
     LeakyReLU,
     Linear,
     LocalModel,
     PReLU,
     Parameter,
+    Reshape,
     Range,
     ReLU,
     TimeConcatenate,
@@ -226,6 +228,25 @@ def _concatenate_model():
     ).build()
 
 
+def _matrix_model():
+    a = Input("onnx_matrix_a", dim=(2, 3), tw=2)
+    v = Input("onnx_matrix_v", dim=3)
+    rotation = Parameter(
+        "onnx_matrix_rotation",
+        dim=(3, 3),
+        value=[[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    )
+    return Modely(
+        "onnx_matrix",
+        inputs=[a, v],
+        # Declared in name order until the TODO in _set_onnx_io_names is done.
+        outputs=[
+            Output("onnx_matrix_flat", Flatten()(Reshape((3, -1))(a.T))),
+            Output("onnx_matrix_product", a @ (rotation @ v) + v @ v),
+        ],
+    ).build()
+
+
 def _local_model():
     x = Input("onnx_local_x", dim=1, tw=1)
     activation_input = Input("onnx_local_activation", dim=1, tw=1)
@@ -344,6 +365,13 @@ def _seq_ops_model():
                 "seq_ops_x": np.arange(48, dtype=np.float32)
                 .reshape(1, 2, 2, 4, 3)
                 .transpose(0, 4, 3, 2, 1)
+            },
+        ),
+        (
+            _matrix_model,
+            {
+                "onnx_matrix_a": np.arange(12, dtype=np.float32).reshape(1, 2, 2, 3),
+                "onnx_matrix_v": [[1.0, -2.0, 0.5]],
             },
         ),
         (

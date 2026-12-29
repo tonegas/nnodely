@@ -145,8 +145,8 @@ class Stream(Node):
         """The sequence axes, outermost first."""
         return self.shape.seq
 
-    # NumPy leaves its operators to a stream: an array on the left, k * x,
-    # gives the layer of the stream, not an array of streams.
+    # NumPy leaves its operators to a stream: an array on the left, k * x or
+    # A @ x, gives the layer of the stream, not an array of streams.
     __array_ufunc__ = None
 
     def __add__(self, other):
@@ -178,6 +178,20 @@ class Stream(Node):
 
     def __rpow__(self, other):
         return _arithmetic().Power()([self._coerce_operand(other), self])
+
+    def __matmul__(self, other):
+        return _arithmetic().MatMul()([self, self._coerce_operand(other)])
+
+    def __rmatmul__(self, other):
+        return _arithmetic().MatMul()([self._coerce_operand(other), self])
+
+    @property
+    def T(self):
+        """The last two dim axes swapped: every matrix transposed, as
+        :class:`~nnodely.Transpose` swaps them."""
+        from nnodely.layers.reshape import Transpose
+
+        return Transpose()(self)
 
     def __mod__(self, other):
         return _arithmetic().Mod()([self, self._coerce_operand(other)])

@@ -304,6 +304,7 @@ from nnodely.layers.partitions import (
     TimeReverse,
     TimeSelect,
 )
+from nnodely.layers.reshape import Flatten, Reshape, Transpose
 from nnodely.layers.batchnorm import BatchNorm
 from nnodely.layers.activations import (
     ELU,
@@ -342,6 +343,7 @@ from nnodely.layers.arithmetic import (
     Log,
     Log10,
     Log2,
+    MatMul,
     Max,
     Maximum,
     Mean,
@@ -407,6 +409,9 @@ __all__ = [
     "SeqStack",
     "SeqReverse",
     "Range",
+    "Reshape",
+    "Flatten",
+    "Transpose",
     "BatchNorm",
     "ReLU",
     "LeakyReLU",
@@ -453,6 +458,7 @@ __all__ = [
     "Min",
     "Norm",
     "Cross",
+    "MatMul",
 ]
 
 # The splash, in a terminal or a notebook: NNODELY_SPLASH=0 turns it off.
