@@ -42,9 +42,45 @@ that holds it horizontal, :math:`m g l`:
 
    [[9.81]]
 
+.. rubric:: Where to start
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Page
+     - Content
+   * - :doc:`guide`
+     - One planar arm of two joints, from its URDF to its identification, in
+       one page.
+   * - :doc:`tutorials/index`
+     - Five notebooks on a 6-joint arm, the Unitree Z1: the description, the
+       kinematics, the dynamics, and the identification of its geometry and of
+       its bodies.
+   * - :doc:`validation/index`
+     - Every layer against MuJoCo and ADAM, on four robots and three backends,
+       and the speed of each.
+   * - :doc:`reference`
+     - Every public name, with its options.
+
+.. rubric:: Limits
+
+- Fixed base only: no floating base, contacts or closed chains. Trees work.
+- Rigid bodies only. Friction, motor inertia and elasticity go in a network
+  beside the layer.
+- Float32. A robot with very light distal bodies has an ill-conditioned mass
+  matrix, and :class:`ForwardDynamics` loses precision: see
+  :doc:`validation/accuracy`.
+- What can be identified is what the data see. The rest comes from the
+  constraints, the bounds and the priors: see
+  :doc:`tutorials/04_kinematic_identification` and
+  :doc:`tutorials/05_dynamic_identification`.
+
 .. toctree::
    :maxdepth: 2
+   :hidden:
 
    guide
-   tutorial
+   tutorials/index
+   validation/index
    reference

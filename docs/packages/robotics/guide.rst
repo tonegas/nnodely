@@ -1,5 +1,5 @@
-Modelling a Robot: Dynamics, Kinematics and Identification
-==========================================================
+Modelling a Robot
+=================
 
 At the end of this page you will be able to describe a robot arm from its
 URDF or from its joint types, compute its dynamics and kinematics inside a
@@ -7,7 +7,7 @@ model, and identify its parameters from measurements.
 
 **Prerequisites:** :doc:`../../guide/models`, :doc:`../../guide/training`.
 
-**Tutorial:** :doc:`tutorial`.
+**Tutorials:** :doc:`tutorials/index`.
 
 **The example.** A planar arm of two revolute joints, the shoulder and the
 elbow, turning about y in the vertical plane xz: an upper arm of 2 kg and a
@@ -314,7 +314,9 @@ The frames are renamed before the robot is made, by assigning the list of
 links. Here every parameter is a Parameter: trained on the poses of the tip
 that a tracker measures, through ``ForwardKinematics(learner, "tip")``, the
 robot learns where its joints are; trained on torques, it also learns its
-bodies. The :doc:`tutorial <tutorial>` does both.
+bodies. The tutorials
+:doc:`Kinematic identification <tutorials/04_kinematic_identification>` and
+:doc:`Dynamic identification <tutorials/05_dynamic_identification>` do both.
 
 Common errors
 -------------
@@ -351,5 +353,6 @@ See also
 
 - :doc:`reference`: every layer of this page, with its options.
 - :doc:`../../guide/physics`: derivatives and integrators, to simulate the arm.
-- :doc:`tutorial`: the same arm, identified from poses and
-  torques.
+- :doc:`tutorials/index`: five notebooks on a 6-joint arm, the Unitree Z1,
+  from its description to the identification of its geometry and bodies.
+- :doc:`validation/index`: every layer against MuJoCo and ADAM, and its speed.

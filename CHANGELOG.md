@@ -82,6 +82,16 @@ All notable changes to nnodely are recorded here. The format follows
 
   They train, save and export on every backend. See "Packages" in
   the documentation.
+- **The documentation of `nnodely.robotics`**: five tutorials on the Unitree
+  Z1 arm, from its description to the identification of its geometry and of
+  its bodies on simulated data, and a validation section. The validation
+  checks every layer against MuJoCo and ADAM on four robots and the three
+  backends, and gives its speed. The scripts that measure them, and the
+  results they saved, from which they write the pages, are in
+  `benchmarks/robotics`.
+- **Open in Colab**: the page of every tutorial links to its notebook in
+  Google Colab, in place of the source of the page. The first cell of a
+  notebook installs nnodely when it runs in Colab.
 
 ### Changed
 
