@@ -180,7 +180,9 @@ Step 6: operators and combining streams
 ---------------------------------------
 
 Streams support ``+``, ``-``, ``*``, ``/``, ``**`` and ``%``, with other
-streams or with numbers, and ``-x`` and ``abs(x)``. A number becomes a
+streams or with numbers, and ``-x`` and ``abs(x)``; ``@`` is the matrix
+product, :class:`~nnodely.MatMul`, and ``x.T`` the transpose,
+:class:`~nnodely.Transpose`. A number or an array becomes a
 :class:`~nnodely.Constant` without a window, which applies to every sample:
 
 .. code-block:: python

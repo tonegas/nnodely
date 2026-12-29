@@ -81,7 +81,8 @@ typeCheckingMode = "standard"
 # Keras ships no types: inferred from its code, every keras.ops result is
 # also None, from the backends whose implementation can return nothing.
 useLibraryCodeForTypes = false
-exclude = ["experimental", "docs/_build", "**/.venv", "**/__pycache__", "**/node_modules", "**/.*"]
+# benchmarks/ imports MuJoCo and ADAM, which are not dependencies of nnodely.
+exclude = ["experimental", "benchmarks", "docs/_build", "**/.venv", "**/__pycache__", "**/node_modules", "**/.*"]
 
 [tool.ruff]
 target-version = "py311"
@@ -89,6 +90,8 @@ target-version = "py311"
 [tool.ruff.lint.per-file-ignores]
 # The backend is chosen, and Keras imported, before the package imports.
 "src/nnodely/__init__.py" = ["E402"]
+# The scripts import the modules next to them, after putting their folder on sys.path.
+"benchmarks/**" = ["E402"]
 
 [[tool.uv.index]]
 name = "testpypi"

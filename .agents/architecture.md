@@ -167,8 +167,8 @@ These are boundaries, protected by rule 2. They stay strings on purpose:
 - Option values. A closed set of names is a `StrEnum` of the module that
   uses it (`IntegrationMethod` in `layers/calculus.py`,
   `InterpolationMode`, `MembershipName`, `EquationFunction`, `OnShort`),
-  exported by `nnodely`. Its members are the strings, so a caller passes
-  either, and configs, reprs, messages and tables hold `member.value`;
+  exported by `nnodely`, or by its domain package. Its members are the
+  strings, so a caller passes either, and configs, reprs, messages and tables hold `member.value`;
   examples may write either form. Open sets stay plain strings: initializer, optimizer and
   loss names (Keras's), the `keras.ops` names of the arithmetic Impls. So
   does a word among numbers: `seq="dyn"`, `seq_length="full"`,
@@ -203,6 +203,28 @@ These are boundaries, protected by rule 2. They stay strings on purpose:
   by `_free_name`, never by a slug of a user name alone: `Fit` and `fit`
   collide on macOS and Windows.
 
+## Domain packages
+
+The layers of one application domain live in a package of their own, a folder
+of `src/nnodely/` with an `__init__.py`: `nnodely.robotics` is the first. The
+user imports its names from it, `from nnodely.robotics import Robot`, not from
+`nnodely`. The rules:
+
+- **It depends on nnodely, never the reverse.** `core/`, `layers/` and `utils/`
+  import nothing from a domain package, and a domain package imports nothing
+  from another. What two of them need moves to `layers/`, as the rigid
+  transforms of `layers/transforms.py`.
+- **`nnodely/__init__.py` imports it**, as `constraints`: `load` and
+  `import_keras` find the class of a layer only once its module is imported.
+- **Importing it needs Keras and NumPy only.** Any other library is imported
+  inside the function that uses it.
+- **Its Keras layers are registered under its own name**,
+  `register_keras_serializable(package="nnodely.robotics")`, so that two
+  packages can each have a layer of one name.
+- **Its `__init__.py` holds the imports and `__all__`** only. The code is in
+  modules by subject, and one layer and its Impl are in the same module.
+- A package is made when its first layer is written, never empty.
+
 ## Saving and exporting
 
 - `save` / `load` (`core/registry.py`, `ModelSerializer`) write the nnodely
@@ -220,6 +242,7 @@ These are boundaries, protected by rule 2. They stay strings on purpose:
 | Path | Content |
 | --- | --- |
 | `core/` | graph, shapes, model, data, training, saving |
-| `layers/` | every public layer, one family per file |
+| `layers/` | the public layers of general use, one family per file |
+| `robotics/` | the domain package of robot arms |
 | `utils/` | printers, plots, HTML export, seeding, splash |
 | `__init__.py` | the public API: imports and `__all__` |

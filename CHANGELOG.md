@@ -33,6 +33,65 @@ All notable changes to nnodely are recorded here. The format follows
   fixed weight that `model.parameters` does not list, **or the values the
   weight starts from**, a number, a list or an array, made into the
   Parameter `<layer>_kernel` or `<layer>_bias`, which trains.
+- **`MatMul`, the matrix product of two streams, `a @ b`**, as
+  `numpy.matmul` multiplies their dim axes: the last two are matrices, the
+  axes before them stacks, and a vector is a row on the left and a column on
+  the right. Two vectors give their dot product, `D=(1,)`. The window and the
+  sequence combine as for the other operators: `R @ p`, with `R` a
+  Parameter, multiplies every sample of `p`.
+- **`Reshape(dim)`, `Flatten()` and `Transpose(axes)`** rearrange the dim
+  axes of a stream, every sample by itself: `Reshape` puts the values in
+  other axes, row by row, with `-1` for one axis; `Flatten()` is
+  `Reshape(-1)`; `Transpose` swaps the last two axes, or orders them as
+  `axes`. `x.T` is `Transpose()(x)`.
+- **`RpToTrans`, `TransToRp`, `TransInv` and `Adjoint`**, on homogeneous
+  transforms: the transform of a rotation and a translation, its two parts,
+  `R, p = TransToRp()(T)`, its inverse, and the 6x6 matrix that moves
+  velocities and forces from one frame to another, linear part first.
+- **`EulerToRot` and `RotToEuler`**: the rotation matrix of Euler angles, and
+  the angles of a rotation. The default is roll, pitch and yaw, as in a URDF;
+  `axes` gives another sequence, written as in SciPy: `"ZXZ"` about the axes
+  of the body, `"zxz"` about the fixed ones. `EulerToRot("z")` turns about one
+  axis.
+- **`QuatToRot` and `RotToQuat`**: the rotation matrix of a quaternion, of any
+  norm, and the unit quaternion of a rotation. The order is w, x, y, z, as in
+  MATLAB and PX4: reorder the x, y, z, w of ROS and SciPy.
+- **`RotVecToRot` and `Skew`**: the rotation matrix of an axis times an angle,
+  and the skew-symmetric matrix of a vector, whose exponential it is.
+- **`nnodely.robotics`, a package for the dynamics and the kinematics of a
+  fixed-base robot arm**, as layers whose weights are its physical
+  parameters. It comes with nnodely, and its names are imported from it:
+  `from nnodely.robotics import Robot`. `RobotDef.from_urdf` reads a
+  URDF, as a path or as text, and `RobotDef.from_types("RRP")` makes a chain
+  of revolute and prismatic joints whose frames the layers learn; its frames
+  and joints are renamed by assigning `d.links` and `d.joints`.
+  `Robot(description, ...)` makes the parameters: the frames of the joints
+  and the mass, centre of mass and inertia of every body, each a
+  `Parameter`, a `Constant` or the values a `Parameter` starts from, as the
+  kernel of a `Fir`, constrained by default to stay physical. The layers:
+  - `InverseDynamics`, `ForwardDynamics`, `MassMatrix`, `BiasForce`,
+    `CoriolisTerm` and `GravityTerm`, by the recursive Newton-Euler, the
+    articulated-body and the composite-rigid-body algorithms;
+  - `Regressor`, the matrix of the torques linear in the inertial
+    parameters, `Robot.inertial_params`;
+  - `CenterOfMass` and `CenterOfMassJacobian`;
+  - `ForwardKinematics`, `Jacobian`, `JacobianDot`, `FrameVelocity`,
+    `FrameAcceleration` and `Imu`, of a frame, at points fixed to it,
+    `point=`, seen from another frame, `reference=`, and in the axes of the
+    frame, `axes=FrameAxes.FRAME`.
+
+  They train, save and export on every backend. See "Packages" in
+  the documentation.
+- **The documentation of `nnodely.robotics`**: five tutorials on the Unitree
+  Z1 arm, from its description to the identification of its geometry and of
+  its bodies on simulated data, and a validation section. The validation
+  checks every layer against MuJoCo and ADAM on four robots and the three
+  backends, and gives its speed. The scripts that measure them, and the
+  results they saved, from which they write the pages, are in
+  `benchmarks/robotics`.
+- **Open in Colab**: the page of every tutorial links to its notebook in
+  Google Colab, in place of the source of the page. The first cell of a
+  notebook installs nnodely when it runs in Colab.
 
 ### Changed
 
@@ -133,6 +192,10 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Fixed
 
+- **An array on the left of a stream**, `k * x` or `k + x` with `k` a NumPy
+  array, gave a NumPy array of streams, each `x` times one value of `k`.
+  NumPy now leaves the operation to the stream, which gives the layer, as
+  with the array on the right.
 - **`EquationLearner`** with a lambda among its functions trains on
   TensorFlow: the label of the lambda named its layers with `<lambda>`, which
   a TensorFlow graph refuses. They are now named with `lambda`.

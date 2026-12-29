@@ -13,8 +13,9 @@ settings, such as :class:`Sin`, can be applied as it is created: ``Sin(x)`` is
 Operators
 ---------
 
-The Python operators apply to streams, and to a stream and a number. A number
-becomes a :class:`Constant` without a window, which applies to every sample.
+The Python operators apply to streams, and to a stream and a number or an
+array, on either side. A number or an array becomes a :class:`Constant`
+without a window, which applies to every sample.
 
 .. list-table::
    :header-rows: 1
@@ -29,6 +30,11 @@ becomes a :class:`Constant` without a window, which applies to every sample.
    * - ``a % b``
      - Elementwise remainder, with the sign of ``b``, as in Python:
        ``x % 2.0`` is ``[1, 0, 1]`` for ``x = [1, 2, 3]``.
+   * - ``a @ b``
+     - Matrix product of the dim axes, as ``numpy.matmul``, the same as
+       :class:`MatMul`.
+   * - ``x.T``
+     - The last two dim axes swapped, the same as :class:`Transpose`.
    * - ``-x``
      - The opposite, the same as :class:`Negative`.
    * - ``abs(x)``
@@ -104,6 +110,9 @@ Tutorial: :doc:`../tutorial/07_partitioning`.
    Select
    Range
    Concatenate
+   Reshape
+   Flatten
+   Transpose
 
 .. rubric:: Window
 
@@ -143,6 +152,42 @@ They reduce the features of every sample.
    Min
    Norm
    Cross
+   MatMul
+
+Rotations and rigid transforms
+------------------------------
+
+They work on the last dim axes, for every element of a stack.
+
+.. rubric:: Rotations
+
+The rotation matrix of Euler angles, a quaternion or a rotation vector, the
+angles and the quaternion of a rotation, and the matrix of a cross product.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   EulerToRot
+   RotToEuler
+   QuatToRot
+   RotToQuat
+   RotVecToRot
+   Skew
+
+.. rubric:: Transforms
+
+A homogeneous transform, built, taken apart and inverted, and the matrix that
+moves velocities and forces with it.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   RpToTrans
+   TransToRp
+   TransInv
+   Adjoint
 
 Calculus
 --------

@@ -304,6 +304,7 @@ from nnodely.layers.partitions import (
     TimeReverse,
     TimeSelect,
 )
+from nnodely.layers.reshape import Flatten, Reshape, Transpose
 from nnodely.layers.batchnorm import BatchNorm
 from nnodely.layers.activations import (
     ELU,
@@ -342,6 +343,7 @@ from nnodely.layers.arithmetic import (
     Log,
     Log10,
     Log2,
+    MatMul,
     Max,
     Maximum,
     Mean,
@@ -356,8 +358,24 @@ from nnodely.layers.arithmetic import (
     Sum,
     Negative,
 )
+from nnodely.layers.transforms import (
+    Adjoint,
+    EulerToRot,
+    QuatToRot,
+    RotToEuler,
+    RotToQuat,
+    RotVecToRot,
+    RpToTrans,
+    Skew,
+    TransInv,
+    TransToRp,
+)
 from nnodely import constraints
 from nnodely.constraints import ConstraintMethod
+
+# The packages of the application domains come with nnodely, loaded with it: a
+# saved model finds the classes of its layers only once they are imported.
+from nnodely import robotics
 
 # Public API
 __all__ = [
@@ -375,6 +393,7 @@ __all__ = [
     "Parameter",
     "Constant",
     "constraints",
+    "robotics",
     "ConstraintMethod",
     "Loop",
     "Buffer",
@@ -407,6 +426,9 @@ __all__ = [
     "SeqStack",
     "SeqReverse",
     "Range",
+    "Reshape",
+    "Flatten",
+    "Transpose",
     "BatchNorm",
     "ReLU",
     "LeakyReLU",
@@ -453,6 +475,17 @@ __all__ = [
     "Min",
     "Norm",
     "Cross",
+    "MatMul",
+    "Skew",
+    "RpToTrans",
+    "TransToRp",
+    "TransInv",
+    "Adjoint",
+    "EulerToRot",
+    "RotToEuler",
+    "QuatToRot",
+    "RotToQuat",
+    "RotVecToRot",
 ]
 
 # The splash, in a terminal or a notebook: NNODELY_SPLASH=0 turns it off.

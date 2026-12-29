@@ -9,12 +9,14 @@ layer rather than starting from scratch:
 | combines two streams elementwise | `Atan2` in `layers/trigonometric.py` (`BinaryOp`) |
 | has weights | `Fir` in `layers/fir.py`, `Linear` in `layers/linear.py` |
 | selects or reshapes axes | `layers/partitions.py` |
+| belongs to one application domain | the package of the domain, such as `robotics/` ("Domain packages" in `architecture.md`) |
 | acts over time (state, integration) | `layers/calculus.py`, `layers/buffer.py` |
 
 ## Checklist
 
 1. **Keras layer** `<Name>Impl`: registered with
-   `@keras.saving.register_keras_serializable(package="nnodely")`, computes
+   `@keras.saving.register_keras_serializable(package="nnodely")`, or with the
+   name of its domain package, `package="nnodely.robotics"`; computes
    with `keras.ops` (a backend branch only as the hard rules of `AGENTS.md`
    allow, with a clear error on a backend that cannot do it),
    `get_config()` returns every constructor argument.
@@ -31,9 +33,11 @@ layer rather than starting from scratch:
    a message naming the layer and the fix (`self._needs_window(x)` for
    layers that need a window, `resolve_tensor_axis` for a tensor axis).
 4. **Public API**: import it in `src/nnodely/__init__.py` and add it to
-   `__all__`.
+   `__all__`. A layer of a domain package goes in the `__init__.py` of the
+   package instead.
 5. **Reference page**: list it in the right `.. autosummary::` block of
-   `docs/api/layers.rst`. Write its docstring as described in
+   `docs/api/layers.rst`, or of the page of its domain package, such as
+   `docs/packages/robotics/reference.rst`. Write its docstring as described in
    [`documentation.md`](documentation.md); end it with
    `.. versionadded:: <next version>`.
 6. **Tests** (see [`testing.md`](testing.md)): output shape for every calling

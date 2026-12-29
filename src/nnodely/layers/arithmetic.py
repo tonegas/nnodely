@@ -4,7 +4,7 @@ import keras
 
 from nnodely.core.checks import _checked_float, _checked_int
 from nnodely.core.layer import Layer
-from nnodely.core.shape import Shape, align
+from nnodely.core.shape import Shape, _padded, align
 
 
 def _norm(x, axis, keepdims):
@@ -2402,3 +2402,275 @@ class Cross(BinaryOp):
                 f"{inputs[1].shape}, are different axes of the product, {result}."
             )
         return result
+
+
+def _matmul_dim(owner: str, a, b) -> tuple[int, ...]:
+    """The dim of ``a @ b``, of the streams ``a`` and ``b``, as numpy.matmul
+    multiplies their dims: a vector is a row on the left, a column on the
+    right, and the axes before the last two are stacks, lined up from the
+    last."""
+    left = a.shape.dim if a.shape.dim_rank > 1 else (1, *a.shape.dim)
+    right = b.shape.dim if b.shape.dim_rank > 1 else (*b.shape.dim, 1)
+    if left[-1] != right[-2]:
+        which = "only axis" if b.shape.dim_rank == 1 else "second to last"
+        raise ValueError(
+            f"{owner}: {a.name!r}, D={a.shape.dim}, and {b.name!r}, "
+            f"D={b.shape.dim}, cannot be multiplied: the last dim axis of the "
+            f"left one has length {left[-1]}, the {which} of the right one "
+            f"{right[-2]}, and they must be the same. Transpose one, "
+            "Transpose()(x) or x.T, or swap them: a vector multiplies as a row "
+            "on the left, v @ A, and as a column on the right, A @ v."
+        )
+    rank = max(len(left), len(right)) - 2
+    stack = []
+    for one, other in zip(_padded(left[:-2], rank), _padded(right[:-2], rank)):
+        if 1 not in (one, other) and one != other:
+            raise ValueError(
+                f"{owner}: the stacks of matrices of {a.name!r}, D={a.shape.dim}, "
+                f"and {b.name!r}, D={b.shape.dim}, the dim axes before the last "
+                "two, cannot be combined: lined up from the last axis, as "
+                "numpy.matmul lines them up, each must be the same, or 1 in "
+                "one of them."
+            )
+        stack.append(max(one, other))
+    rows = left[-2:-1] if a.shape.dim_rank > 1 else ()
+    columns = right[-1:] if b.shape.dim_rank > 1 else ()
+    return (*stack, *rows, *columns) or (1,)
+
+
+@keras.saving.register_keras_serializable(package="nnodely")
+class MatMulImpl(BinaryOpImpl):
+    """The matrix product of two operands, as numpy.matmul multiplies their
+    dim axes, lined up along the sequence and the window as BinaryOpImpl
+    lines them up."""
+
+    def __init__(self, operation="matmul", **kwargs):
+        super().__init__(operation=operation, **kwargs)
+
+    def call(self, xs):
+        a, b = xs
+        a_vector, b_vector = (rank == 1 for rank in self.dim_ranks)
+        # A vector is given the axis that makes it a matrix, a row on the left
+        # and a column on the right: in the tensor, the batch, the sequence and
+        # the window come before it, and matmul would take them as its rows.
+        if a_vector:
+            a = keras.ops.expand_dims(a, -2)
+        if b_vector:
+            b = keras.ops.expand_dims(b, -1)
+        ranks = [max(rank, 2) for rank in self.dim_ranks]
+        to_seq_rank, to_dim_rank = max(self.seq_ranks), max(ranks)
+        a, b = (
+            align(
+                value,
+                seq_rank,
+                dim_rank,
+                to_seq_rank,
+                to_dim_rank,
+                window=window,
+                to_window=any(self.windows),
+            )
+            for value, seq_rank, dim_rank, window in zip(
+                (a, b), self.seq_ranks, ranks, self.windows
+            )
+        )
+        y = keras.ops.matmul(a, b)
+        if b_vector:
+            return keras.ops.squeeze(y, -1)
+        return keras.ops.squeeze(y, -2) if a_vector else y
+
+
+class MatMul(BinaryOp):
+    r"""Matrix product of two streams, ``a @ b``.
+
+    Syntax
+    ------
+    ``a @ b``
+        The matrix product of the streams ``a`` and ``b``.
+    ``MatMul()([a, b])``
+        The same, as a layer.
+    ``MatMul([a, b])``
+        The same: the layer has nothing to configure.
+    ``MatMul(name="p")([a, b])``
+        The same, with the layer named.
+
+    The dim axes are multiplied as ``numpy.matmul`` multiplies them. The last
+    two of each stream hold its matrices, and the dim axes before them a stack
+    of matrices, lined up from the last as NumPy lines them up. A stream of one
+    dim axis is a vector: a row on the left, ``v @ A`` is :math:`A^T v`, and a
+    column on the right, ``A @ v``. Two vectors give their dot product,
+    ``D=(1,)``.
+
+    The window and the sequence are not part of the product: they combine as
+    the arithmetic operators combine streams. With ``R`` a :class:`Parameter`
+    of dim ``(3, 3)``, ``R @ p`` multiplies every sample of ``p``. A list or
+    an array on either side of ``@`` becomes a :class:`Constant`.
+
+    Parameters
+    ----------
+    name : str, optional
+        The name of the layer. The default is ``MatMul`` followed by a number.
+
+    Call arguments
+    --------------
+    a, b : Stream
+        In one list, ``[a, b]``. The last dim axis of ``a`` has the length of
+        the second to last of ``b``, or of its only one when ``b`` is a
+        vector.
+
+    Returns
+    -------
+    Stream
+        The window and the sequence of the two streams, and the dim of the
+        product. ``D=(2, 3)`` times ``D=(3, 4)`` gives ``D=(2, 4)``;
+        ``D=(2, 3)`` times ``D=(3,)`` gives ``D=(2,)``; ``D=(5, 2, 3)`` times
+        ``D=(3, 4)`` gives ``D=(5, 2, 4)``; ``D=(3,)`` times ``D=(3,)``
+        gives ``D=(1,)``.
+
+    Raises
+    ------
+    ValueError
+        If the axes the product runs over have different lengths ("cannot be
+        multiplied: the last dim axis of the left one has length 3, the
+        second to last of the right one 2"), if the stacks do not line up, or
+        if the windows or the sequences differ. If the list does not hold two
+        streams ("MatMul reads two streams, [a, b]").
+
+    See Also
+    --------
+    Transpose : The matrices of a stream transposed, also ``x.T``.
+    Reshape : The values of a stream in other dim axes.
+    Cross : The cross product of 3-vectors.
+    Linear : A product by a weight that the layer makes.
+
+    Notes
+    -----
+    For :math:`A` of :math:`n \times k` and :math:`B` of :math:`k \times m`:
+
+    .. math:: (A B)_{ij} = \sum_{l=1}^{k} A_{il} B_{lj}
+
+    The gradient of a loss :math:`L` is :math:`G B^T` with respect to
+    :math:`A` and :math:`A^T G` with respect to :math:`B`, with
+    :math:`G = \partial L / \partial (A B)`.
+
+    Basic Examples
+    --------------
+    A matrix times a vector:
+
+    >>> import numpy as np
+    >>> from nnodely import Input, Modely, Output
+    >>> A = Input("A", dim=(2, 3))
+    >>> v = Input("v", dim=3)
+    >>> model = Modely("product", inputs=[A, v], outputs=[Output("y", A @ v)]).build()
+    >>> A_value = np.array([[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]])
+    >>> model({"A": A_value, "v": np.array([[1.0, 0.0, -1.0]])})["y"]
+    array([[-2., -2.]], dtype=float32)
+
+    Scope
+    -----
+    Matrices and vectors, on either side:
+
+    >>> B = Input("B", dim=(3, 4))
+    >>> u = Input("u", dim=2)
+    >>> (A @ B).shape
+    Shape(S=(), T=None, D=(2, 4))
+    >>> (u @ A).shape
+    Shape(S=(), T=None, D=(3,))
+    >>> (v @ v).shape
+    Shape(S=(), T=None, D=(1,))
+
+    A stack of matrices, each times the same matrix:
+
+    >>> (Input("stack", dim=(5, 2, 3)) @ B).shape
+    Shape(S=(), T=None, D=(5, 2, 4))
+
+    A stream without a window multiplies every sample of the other's:
+
+    >>> from nnodely import Parameter
+    >>> R = Parameter("R", dim=(3, 3), value=np.eye(3))
+    >>> p = Input("p", dim=3, tw=5)
+    >>> (R @ p).shape
+    Shape(S=(), T=5, D=(3,))
+
+    The sequence is kept, of a fixed length or dynamic:
+
+    >>> (R @ Input("s", dim=3, seq=2, tw=5)).shape
+    Shape(S=(2,), T=5, D=(3,))
+    >>> (R @ Input("dynamic", dim=3, seq=-1, tw=5)).shape
+    Shape(S=(dyn,), T=5, D=(3,))
+
+    Options
+    -------
+    ``name`` names the layer:
+
+    >>> from nnodely import MatMul
+    >>> MatMul(name="turned")([R, p]).name
+    'turned'
+
+    Applications
+    ------------
+    A linear system, :math:`\dot x = A x + B u`, with the matrices of NumPy:
+
+    >>> x = Input("x", dim=2)
+    >>> force = Input("force", dim=1)
+    >>> dx = np.array([[0.0, 1.0], [-1.0, -0.5]]) @ x + np.array([[0.0], [1.0]]) @ force
+    >>> dx.shape
+    Shape(S=(), T=None, D=(2,))
+
+    Properties & Relations
+    ----------------------
+    A vector on the left multiplies the transpose, and two vectors give the
+    sum of their products:
+
+    >>> from nnodely import Sum
+    >>> outputs = [
+    ...     Output("left", u @ A), Output("transposed", A.T @ u),
+    ...     Output("dot", v @ v), Output("sum", Sum()(v * v)),
+    ... ]
+    >>> model = Modely("relations", inputs=[A, u, v], outputs=outputs).build()
+    >>> result = model({"A": A_value, "u": np.array([[1.0, -1.0]]), "v": np.array([[1.0, 2.0, 2.0]])})
+    >>> result["left"], result["transposed"]
+    (array([[-3., -3., -3.]], dtype=float32), array([[-3., -3., -3.]], dtype=float32))
+    >>> result["dot"], result["sum"]
+    (array([[9.]], dtype=float32), array([[9.]], dtype=float32))
+
+    Possible Issues
+    ---------------
+    The axes the product runs over must have the same length:
+
+    >>> A @ u
+    Traceback (most recent call last):
+        ...
+    ValueError: ...the last dim axis of the left one has length 3, the only axis of the right one 2...
+
+    For NumPy, a stack of vectors is a matrix: ``(3, 3, 3) @ (3, 3)``
+    multiplies each of the three matrices by the whole ``(3, 3)``, not each
+    by one vector. Give the vectors a column axis with :class:`Reshape`:
+
+    >>> from nnodely import Reshape
+    >>> inertias, speeds = Input("inertias", dim=(3, 3, 3)), Input("speeds", dim=(3, 3))
+    >>> (inertias @ speeds).shape
+    Shape(S=(), T=None, D=(3, 3, 3))
+    >>> Reshape((3, 3))(inertias @ Reshape((3, 3, 1))(speeds)).shape
+    Shape(S=(), T=None, D=(3, 3))
+
+    .. versionadded:: 2.1
+    """
+
+    def __init__(self, name: str | None = None):
+        super().__init__(name=name)
+
+    def build_layer(self):
+        return MatMulImpl(**self._alignment(), name=self.name)
+
+    def output_shape(self, *inputs):
+        if len(inputs) != 2:
+            raise ValueError(
+                f"{self.name}: MatMul reads two streams, [a, b], got {len(inputs)}."
+            )
+        a, b = inputs
+        # The window and the sequence combine as for the arithmetic operators;
+        # the dim follows the rule of the product, not that of broadcasting.
+        steps = Shape.broadcast(
+            [a.shape.replace(dim=(1,)), b.shape.replace(dim=(1,))], self.name
+        )
+        return steps.replace(dim=_matmul_dim(self.name, a, b))

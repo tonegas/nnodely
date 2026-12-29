@@ -86,6 +86,19 @@ def test_the_html_logo_ships_with_the_package(tmp_path):
     )
 
 
+@pytest.mark.slow
+def test_the_domain_packages_are_loaded_with_nnodely():
+    # A saved model finds the classes of its layers only once imported, and
+    # the names of a domain are those of its package alone.
+    code = (
+        "import nnodely, sys; assert 'nnodely.robotics' in sys.modules; "
+        "assert not set(nnodely.robotics.__all__) & set(nnodely.__all__)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True)
+
+    assert result.returncode == 0, result.stderr
+
+
 def _import_nnodely(
     tmp_path, missing=(), backend=None, config=None, env=None, before=""
 ):

@@ -17,7 +17,8 @@ are, and print what the page shows. A test runs them on every backend. The
 few blocks that need something optional, such as ONNX, say so.
 
 The :doc:`tutorials <../tutorial/index>` teach the same topics as Jupyter
-notebooks, and the :doc:`../glossary` defines the terms.
+notebooks, and the :doc:`../glossary` defines the terms. The guides of a field of
+application, such as robotics, are with its :doc:`package <../packages/index>`.
 
 .. toctree::
    :maxdepth: 2

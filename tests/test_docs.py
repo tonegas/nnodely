@@ -21,7 +21,11 @@ FLAGS = doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-PAGES = [DOCS / "getting_started.rst", *sorted((DOCS / "guide").glob("*.rst"))]
+PAGES = [
+    DOCS / "getting_started.rst",
+    *sorted((DOCS / "guide").glob("*.rst")),
+    *sorted((DOCS / "packages").glob("*/*.rst")),
+]
 
 # The subpackages have no __init__.py, which pkgutil would need to walk them.
 SOURCE = Path(nnodely.__file__).parent

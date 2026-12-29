@@ -1,0 +1,13 @@
+{#- A notebook page links to the notebook in Google Colab: its source, the
+    JSON of the notebook, is not readable as text. Other pages keep the
+    link to their source. -#}
+{%- extends "!breadcrumbs.html" %}
+{%- block breadcrumbs_aside %}
+  {%- if page_source_suffix == ".ipynb" %}
+    <li class="wy-breadcrumbs-aside">
+      <a href="{{ colab_url }}{{ pagename }}.ipynb" class="fa fa-external-link"> Open in Colab</a>
+    </li>
+  {%- else %}
+    {{ super() }}
+  {%- endif %}
+{%- endblock %}

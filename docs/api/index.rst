@@ -27,6 +27,9 @@ Every name you create is importable from the top-level package:
 
    from nnodely import Modely, Input, Fir
 
+The names of a package, such as ``nnodely.robotics``, are imported from it and
+listed under :doc:`../packages/index`.
+
 The objects that *nnodely* returns and you never create, such as the result of
 :meth:`Modely.validate() <nnodely.Modely.validate>`, are listed with their full
 path.

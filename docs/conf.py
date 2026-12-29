@@ -85,13 +85,20 @@ html_theme = "sphinx_rtd_theme"
 
 html_theme_options = {
     "collapse_navigation": False,
-    "navigation_depth": 3,
+    "navigation_depth": 4,
     "titles_only": False,
 }
 
 html_static_path = ["_static"]
 html_css_files = ["nnodely.css"]
 html_logo = "_static/logo.png"
+
+# A notebook page links to the notebook in Google Colab (_templates/
+# breadcrumbs.html), at the branch or tag Read the Docs builds; main elsewhere.
+_git_ref = os.environ.get("READTHEDOCS_GIT_IDENTIFIER", "main")
+html_context = {
+    "colab_url": f"https://colab.research.google.com/github/tonegas/nnodely/blob/{_git_ref}/docs/"
+}
 
 # -- Options for EPUB output -------------------------------------------------
 epub_copyright = "2024-2026, Gastone Pietro Rosati Papini"

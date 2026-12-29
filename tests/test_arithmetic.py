@@ -1,6 +1,16 @@
 import math
 
-from nnodely import Constant, Gradient, Input, Modely, Output, Parameter
+from nnodely import (
+    Constant,
+    DataLoader,
+    Gradient,
+    Input,
+    MatMul,
+    Modely,
+    Output,
+    Parameter,
+)
+from nnodely.core.stream import Stream
 from nnodely.layers.arithmetic import Mod
 from nnodely.core.shape import Shape
 from nnodely.layers.arithmetic import (
@@ -645,3 +655,215 @@ def test_binary_ops_broadcast_the_dims_as_keras(tmp_path):
     # Axis 0 of (3, 4) is axis 1 of the product with (3, 3, 4), not axis 0.
     with pytest.raises(ValueError, match="different axes"):
         Cross(axis=0)([Input("a", dim=(3, 4)), Input("b", dim=(3, 3, 4))])
+
+
+@pytest.mark.parametrize(
+    "dim_a, dim_b",
+    [
+        ((2, 3), (3, 4)),  # matrix times matrix
+        ((2, 3), (3,)),  # a vector on the right, a column
+        ((2,), (2, 3)),  # a vector on the left, a row
+        ((3,), (3,)),  # two vectors, their dot product
+        ((5, 2, 3), (3, 4)),  # a stack times one matrix
+        ((2, 3), (5, 3, 4)),  # one matrix times a stack
+        ((5, 1, 2, 3), (4, 3, 2)),  # stacks lined up from the last axis
+    ],
+)
+@pytest.mark.parametrize("kind", ["input", "constant", "parameter"])
+def test_matmul_multiplies_the_dims_as_numpy_matmul(dim_a, dim_b, kind):
+    # ------- a @ b on every sample of the window of a, b without one -------
+    a = Input("a", dim=dim_a, tw=2)
+    b = _operand(kind, "b", None, None, dim_b)
+    product = a @ b
+    inputs = [stream for stream in (a, b) if isinstance(stream, Input)]
+    model = Modely(
+        "arithmetic_matmul_model", inputs=inputs, outputs=[Output("ab", product)]
+    ).build()
+
+    rng = np.random.default_rng(0)
+    data = {stream.name: rng.normal(size=(3, *stream.shape.tuple)) for stream in inputs}
+    b_values = (
+        data["b"] if kind == "input" else [np.reshape(b.value, dim_b)] * 3  # type: ignore[attr-defined]
+    )
+    expected = np.stack(
+        [
+            np.stack([np.matmul(sample, b_value) for sample in a_value])
+            for a_value, b_value in zip(data["a"], b_values)
+        ]
+    )
+    # Two vectors give a dim of one value, as Sum and Norm do.
+    expected = expected.reshape(3, 2, *product.shape.dim)
+    assert product.shape.dim == expected.shape[2:]
+    np.testing.assert_allclose(
+        to_numpy(model(data)["ab"]), expected, rtol=1e-5, atol=1e-5
+    )
+
+
+def test_matmul_lines_up_the_window_and_the_sequence_as_the_operators():
+    # ------- None on one side applies to every sample and every step -------
+    rng = np.random.default_rng(1)
+    R = Parameter("R", dim=(3, 3), value=rng.normal(size=(3, 3)))
+    p = Input("p", dim=3, tw=4)
+    M = Input("M", dim=(3, 3), tw=4)
+    s = Input("s", dim=3, seq=2, tw=4)
+    relations = {"rotated": R @ p, "paired": M @ p, "sequence": M @ s}
+    assert relations["rotated"].shape.dimensions == ((), 4, (3,))
+    assert relations["sequence"].shape.dimensions == ((2,), 4, (3,))
+    model = Modely(
+        "arithmetic_matmul_steps_model",
+        inputs=[p, M, s],
+        outputs=[Output(name, relation) for name, relation in relations.items()],
+    ).build()
+
+    data = {
+        stream.name: rng.normal(size=(2, *stream.shape.tuple)) for stream in (p, M, s)
+    }
+    result = model(data)
+    R_value = np.reshape(R.value, (3, 3))  # type: ignore[arg-type]
+    expected = {
+        "rotated": np.einsum("ij,ntj->nti", R_value, data["p"]),
+        "paired": np.einsum("ntij,ntj->nti", data["M"], data["p"]),
+        "sequence": np.einsum("ntij,nktj->nkti", data["M"], data["s"]),
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(
+            to_numpy(result[name]), value, rtol=1e-5, atol=1e-5, err_msg=name
+        )
+
+
+def test_matmul_refuses_operands_it_cannot_multiply():
+    # ------- The messages name the operands and the fix -------
+    matrix = Input("matrix", dim=(2, 3))
+    with pytest.raises(
+        ValueError,
+        match="the last dim axis of the left one has length 3, the only axis "
+        "of the right one 2.*a vector multiplies as a row on the left",
+    ):
+        _ = matrix @ Input("short", dim=2)
+    with pytest.raises(ValueError, match="the second to last of the right one 2"):
+        _ = matrix @ Input("wide", dim=(2, 4))
+    with pytest.raises(ValueError, match="the stacks of matrices"):
+        _ = Input("four", dim=(4, 2, 3)) @ Input("five", dim=(5, 3, 2))
+    with pytest.raises(ValueError, match="windows of 3 and 4"):
+        _ = Input("w3", dim=(2, 2), tw=3) @ Input("w4", dim=2, tw=4)
+    with pytest.raises(ValueError, match="MatMul reads two streams"):
+        MatMul()([matrix])
+
+
+def test_matmul_passes_the_gradient_to_either_operand():
+    # ------- One SGD step on W in W @ x and on u in X @ u -------
+    # With the mean squared error over n samples of m values, the gradient
+    # is 2 / (n m) times the sum of r x^T for W, and of X^T r for u.
+    rng = np.random.default_rng(2)
+    W = Parameter("W", dim=(2, 3), value=rng.normal(size=(2, 3)))
+    u = Parameter("u", dim=3, value=rng.normal(size=3))
+    x, X = Input("x", dim=3), Input("X", dim=(2, 3))
+    y, z = Input("y", dim=2), Input("z", dim=2)
+    left, right = Output("left", W @ x), Output("right", X @ u)
+    model = Modely("arithmetic_matmul_step", inputs=[x, X], outputs=[left, right])
+    model.minimize("fit_left", left, y)
+    model.minimize("fit_right", right, z)
+    model.build()
+    source = {
+        "x": rng.normal(size=(4, 3)),
+        "X": rng.normal(size=(4, 2, 3)),
+        "y": rng.normal(size=(4, 2)),
+        "z": rng.normal(size=(4, 2)),
+    }
+    source = {name: value.astype(np.float32) for name, value in source.items()}
+    W0 = np.reshape(W.value, (2, 3))  # type: ignore[arg-type]
+    u0 = np.reshape(u.value, 3)  # type: ignore[arg-type]
+
+    model.train(
+        DataLoader(model, source=source),
+        epochs=1,
+        batch_size=4,
+        optimizer="sgd",
+        lr=0.1,
+        shuffle=False,
+        verbose=False,
+    )
+    r_left = np.einsum("ij,nj->ni", W0, source["x"]) - source["y"]
+    r_right = np.einsum("nij,j->ni", source["X"], u0) - source["z"]
+    W_grad = 2.0 / 8.0 * np.einsum("ni,nj->ij", r_left, source["x"])
+    u_grad = 2.0 / 8.0 * np.einsum("nij,ni->j", source["X"], r_right)
+    W1 = np.reshape(W.value, (2, 3))  # type: ignore[arg-type]
+    u1 = np.reshape(u.value, 3)  # type: ignore[arg-type]
+    np.testing.assert_allclose(W1, W0 - 0.1 * W_grad, rtol=1e-5)
+    np.testing.assert_allclose(u1, u0 - 0.1 * u_grad, rtol=1e-5)
+
+
+def test_matmul_save_load_and_export(tmp_path):
+    # ------- @ and MatMul come back from a file and from Keras -------
+    a = Input("a", dim=(2, 3), tw=2)
+    v = Input("v", dim=3)
+    R = Parameter("R", dim=(3, 3), value=np.eye(3) * 2.0)
+    relations = {
+        "product": a @ (R @ v),
+        "row": MatMul(name="row_layer")([v, a.T]),
+        "dot": v @ v,
+    }
+    model = Modely(
+        "arithmetic_matmul_save_model",
+        inputs=[a, v],
+        outputs=[Output(name, relation) for name, relation in relations.items()],
+    ).build()
+    rng = np.random.default_rng(3)
+    inputs = {
+        "a": rng.normal(size=(3, 2, 2, 3)).astype(np.float32),
+        "v": rng.normal(size=(3, 3)).astype(np.float32),
+    }
+    expected = model(inputs)
+
+    model.save(tmp_path / "matmul")
+    restored = Modely.load(tmp_path / "matmul")
+    model.export_keras(tmp_path, "matmul")
+    imported = Modely.import_keras(tmp_path / "matmul.keras")
+    for result in (restored(inputs), imported(inputs)):  # type: ignore
+        for name, value in expected.items():
+            np.testing.assert_allclose(
+                to_numpy(result[name]), to_numpy(value), rtol=1e-5, err_msg=name
+            )
+    nodes = {node.name: node for node in restored.flatten()._order}
+    assert nodes["row_layer"].get_config() == {"name": "row_layer"}
+
+
+def test_an_array_on_the_left_of_a_stream_gives_the_layer_of_the_stream():
+    # ------- NumPy leaves k * x and A @ x to the stream -------
+    # Without it, NumPy multiplied each value of k by the whole x, and gave
+    # back an array of three streams.
+    x = Input("x", dim=3)
+    k = np.array([1.0, 2.0, 3.0])
+    A = np.arange(6.0).reshape(2, 3)
+    relations = {
+        "scaled": k * x,
+        "shifted": k + x,
+        "less": k - x,
+        "ratio": k / x,
+        "product": A @ x,
+        "number": np.float32(2.0) * x,
+    }
+    for relation in relations.values():
+        assert isinstance(relation, Stream)
+    model = Modely(
+        "arithmetic_array_left_model",
+        inputs=[x],
+        outputs=[Output(name, relation) for name, relation in relations.items()],
+    ).build()
+    data = np.array([[1.0, 2.0, 4.0]], np.float32)
+    result = model({"x": data})
+    expected = {
+        "scaled": k * data,
+        "shifted": k + data,
+        "less": k - data,
+        "ratio": k / data,
+        "product": data @ A.T,
+        "number": 2.0 * data,
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(
+            to_numpy(result[name]), value, rtol=1e-6, err_msg=name
+        )
+    # A function of NumPy is no layer: Sin()(x) is.
+    with pytest.raises(TypeError, match="does not support ufuncs"):
+        np.sin(x)  # type: ignore[call-overload]
