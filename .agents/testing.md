@@ -43,8 +43,9 @@ keeps the torch backend on the CPU.
 ## What the suite also checks
 
 - `tests/test_docs.py` (slow) runs every docstring example as a doctest,
-  every code block of `docs/getting_started.rst` and `docs/guide/*.rst` from
-  top to bottom, and the hello world of the README. Changing what something
+  every code block of `docs/getting_started.rst`, `docs/guide/*.rst` and
+  `docs/packages/*/*.rst` from top to bottom, and the hello world of the README.
+  Changing what something
   prints means updating those examples.
 - `tests/test_packaging.py` checks what an installed nnodely ships with.
 

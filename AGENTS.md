@@ -78,7 +78,8 @@ A change is finished when all of these hold:
 ## Hard rules
 
 - **Do not change the public API by accident.** The public names are those in
-  `__all__` of `src/nnodely/__init__.py`. Renaming or removing one is a
+  `__all__` of `src/nnodely/__init__.py` and of every domain package, such as
+  `src/nnodely/robotics/__init__.py`. Renaming or removing one is a
   breaking change: say so in the changelog under `### Changed` or
   `### Removed`.
 - **Do not break saved models silently.** If the saved format changes, bump
@@ -107,8 +108,10 @@ A change is finished when all of these hold:
   default as text, `features : int, default 1`, saying the same as the hint.
 - **Do not touch** `experimental/` (scratch area, ignored by tooling),
   `docs/api/generated/` (built), `uv.lock` by hand (run `uv lock`).
-- **Do not add `__init__.py` to the subpackages** of `src/nnodely/`: they are
-  namespace packages, and the docs test walks them by path.
+- **Do not add `__init__.py` to `core/`, `layers/` and `utils/`** of
+  `src/nnodely/`: they are namespace packages, and the docs test walks them by
+  path. Only a domain package has one, which exports its public names: see
+  "Domain packages" in [`.agents/architecture.md`](.agents/architecture.md).
 
 ## Git
 

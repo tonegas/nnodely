@@ -103,6 +103,7 @@ Contents
    guide/index
    tutorial/index
    api/index
+   packages/index
    glossary
 
 Indices and tables

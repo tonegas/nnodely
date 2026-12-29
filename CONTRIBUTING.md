@@ -163,8 +163,9 @@ We use:
 
 - Heavily prefer strong typing (e.g., `Enum` and `dataclass`). A public
   option with a fixed set of names is a `StrEnum`, defined in the module that
-  uses it and exported by `nnodely`. The function takes the member or its
-  string, and resolves it once, where it enters:
+  uses it and exported by `nnodely`, or by the package of its domain. The
+  function takes the member or its string, and resolves it once, where it
+  enters:
 
   ```python
   class IntegrationMethod(StrEnum):

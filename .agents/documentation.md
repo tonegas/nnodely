@@ -24,7 +24,7 @@ backend).
 | --- | --- | --- | --- |
 | Getting started | A new user's first working model | `docs/getting_started.rst` | "How do I start?" |
 | User guide | A concept or workflow on a concrete case | `docs/guide/*.rst` | "How do I do X?" |
-| Reference | Every public name, exactly | docstrings, listed in `docs/api/*.rst` | "What does `Fir` take and return?" |
+| Reference | Every public name, exactly | docstrings, listed in `docs/api/*.rst` or `docs/packages/<name>/reference.rst` | "What does `Fir` take and return?" |
 | Tutorials | A topic taught as a notebook | `docs/tutorial/NN_name.ipynb` | "Show me, step by step." |
 | Glossary | One term, one definition | `docs/glossary.rst` | "What is a *rollout*?" |
 | Changelog | What changed for the user | `CHANGELOG.md` | "What breaks if I upgrade?" |
@@ -33,9 +33,17 @@ Rules:
 
 - A guide links to the reference pages for the details and does **not**
   copy their rules. Each fine-grained rule lives in one place only.
-- Every public name (`nnodely.__all__`) has a reference page, listed in an
-  `.. autosummary::` block of `docs/api/*.rst`. A name documented as public
-  is importable from `nnodely`.
+- Every public name (`__all__` of `nnodely` and of every domain package) has a
+  reference page, listed in an `.. autosummary::` block of `docs/api/*.rst` or
+  of `docs/packages/<name>/reference.rst`. A name documented as public is
+  importable from `nnodely`, or from its domain package.
+- A domain package has a folder of its own, `docs/packages/<name>/`, for all its
+  pages: `index.rst`, what the package is for and a first example;
+  `reference.rst`, its public names, under
+  `.. currentmodule:: nnodely.<name>`; its guide and its tutorials. It is listed
+  in the table and in the toctree of `docs/packages/index.rst`. Its
+  docstrings refer to the names of nnodely in full,
+  ``:class:`~nnodely.Parameter` ``.
 
 ## 2. Reference pages (docstrings)
 
@@ -280,4 +288,5 @@ Across documents:
 - [ ] README, guide and docstrings give the same signatures, defaults and
       lists (EquationLearner functions, optimizers,
       integration methods).
-- [ ] Every name presented as public is importable from `nnodely`.
+- [ ] Every name presented as public is importable from `nnodely`, or from its
+      domain package.

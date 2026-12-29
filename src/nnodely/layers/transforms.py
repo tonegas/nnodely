@@ -8,11 +8,75 @@ window and the sequence are kept, so a stack of vectors or of transforms is
 computed element by element.
 """
 
+import math
+
 import keras
+import numpy as np
 
 from nnodely.core.checks import _refuse
 from nnodely.core.layer import Layer
 from nnodely.core.shape import Shape, align
+from nnodely.layers.arithmetic import _cross as _cross_along
+
+
+# ----------------------------------------------------------------------
+# Rotations and transforms, NumPy
+# ----------------------------------------------------------------------
+
+# _LEVI[j, i, k] is the Levi-Civita symbol e_ijk: tensordot(c, _LEVI, 1) is
+# the matrix of the cross product c x.
+_LEVI = np.zeros((3, 3, 3), dtype=np.float32)
+for _i, _j, _k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+    _LEVI[_j, _i, _k], _LEVI[_k, _i, _j] = 1.0, -1.0
+
+
+def _rpy(rpy) -> np.ndarray:
+    """The rotation of URDF roll, pitch, yaw: Rz(yaw) Ry(pitch) Rx(roll)."""
+    r, p, y = rpy
+    cr, sr, cp, sp, cy, sy = (
+        math.cos(r),
+        math.sin(r),
+        math.cos(p),
+        math.sin(p),
+        math.cos(y),
+        math.sin(y),
+    )
+    return np.array(
+        [
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ]
+    )
+
+
+def _checked_pose(owner: str, label: str, pose, what: str) -> np.ndarray:
+    """``pose`` as a 4x4 homogeneous transform, the identity for None."""
+    if pose is None:
+        return np.eye(4)
+    T = np.asarray(pose, dtype=float)
+    if T.shape != (4, 4):
+        raise ValueError(
+            f"{owner}: {label} is {what}, a 4x4 homogeneous transform; got an "
+            f"array of shape {T.shape}."
+        )
+    R = T[:3, :3]
+    if (
+        not np.allclose(T[3], [0.0, 0.0, 0.0, 1.0])
+        or not np.allclose(R.T @ R, np.eye(3), atol=1e-6)
+        or np.linalg.det(R) < 0.0
+    ):
+        raise ValueError(
+            f"{owner}: {label} is {what}, a 4x4 homogeneous transform: a "
+            "rotation, orthonormal with determinant +1, and a translation, over "
+            "the row (0, 0, 0, 1). Correct its values."
+        )
+    return T
+
+
+# ----------------------------------------------------------------------
+# Rotations and transforms, Keras
+# ----------------------------------------------------------------------
 
 
 def _mv(A, x):
@@ -43,6 +107,74 @@ def _rp_to_trans(R, p):
     last = keras.ops.convert_to_tensor([0.0, 0.0, 0.0, 1.0], dtype=top.dtype)
     bottom = keras.ops.zeros_like(top[..., :1, :]) + last
     return keras.ops.concatenate([top, bottom], -2)
+
+
+def _in_axes(R, x):
+    """The columns or vectors (..., 6, n) or (..., 6), linear part first,
+    in the axes of the rotation R (..., 3, 3), which they are expressed
+    against now."""
+    if len(x.shape) == len(R.shape):
+        Rt = _T(R)
+        return keras.ops.concatenate(
+            [keras.ops.matmul(Rt, x[..., :3, :]), keras.ops.matmul(Rt, x[..., 3:, :])],
+            axis=-2,
+        )
+    return keras.ops.concatenate([_mv(_T(R), x[..., :3]), _mv(_T(R), x[..., 3:])], -1)
+
+
+# ----------------------------------------------------------------------
+# Spatial vectors (Featherstone): motions and forces, angular part first
+# ----------------------------------------------------------------------
+
+
+def _split(x):
+    return x[..., :3], x[..., 3:]
+
+
+def _cross(a, b):
+    """a x b along the last axis, broadcast: that of :class:`Cross`, whose
+    operands have one shape."""
+    return _cross_along(a + keras.ops.zeros_like(b), b + keras.ops.zeros_like(a), -1)
+
+
+def _xm(E, r, m):
+    """X m: a motion vector from the parent frame to the child one."""
+    w, v = _split(m)
+    return keras.ops.concatenate([_mv(E, w), _mv(E, v - _cross(r, w))], axis=-1)
+
+
+def _xf(E, r, f):
+    """X^T f: a force from the child frame to the parent one."""
+    n, fl = _split(f)
+    fl = _mv(_T(E), fl)
+    return keras.ops.concatenate([_mv(_T(E), n) + _cross(r, fl), fl], -1)
+
+
+def _x6(E, r):
+    """The 6x6 matrix of the motion transform (E, r)."""
+    rx = _skew(r)
+    zero = keras.ops.zeros_like(E)
+    return keras.ops.concatenate(
+        [
+            keras.ops.concatenate([E, zero], -1),
+            keras.ops.concatenate([-keras.ops.matmul(E, rx), E], -1),
+        ],
+        -2,
+    )
+
+
+def _crm(v, m):
+    """v x m, the cross product of motion vectors."""
+    w, vl = _split(v)
+    mw, ml = _split(m)
+    return keras.ops.concatenate([_cross(w, mw), _cross(w, ml) + _cross(vl, mw)], -1)
+
+
+def _crf(v, f):
+    """v x* f, the cross product of a motion and a force vector."""
+    w, vl = _split(v)
+    n, fl = _split(f)
+    return keras.ops.concatenate([_cross(w, n) + _cross(vl, fl), _cross(w, fl)], -1)
 
 
 def _refuse_dim(owner: str, node, what: str, hint: str) -> None:
@@ -300,6 +432,7 @@ class RpToTrans(Layer):
     --------
     TransToRp : The rotation and the translation of a transform.
     EulerToRot : The rotation of Euler angles.
+    :class:`~nnodely.robotics.ForwardKinematics` : The transform of a frame of a robot.
     MatMul : The composition of two transforms.
 
     Notes
@@ -503,6 +636,7 @@ class TransToRp(Layer):
     RpToTrans : The transform of a rotation and a translation.
     TransInv : The inverse of a transform.
     RotToEuler : The angles of the rotation.
+    :class:`~nnodely.robotics.ForwardKinematics` : The transform of a frame of a robot.
 
     Notes
     -----
@@ -552,6 +686,16 @@ class TransToRp(Layer):
     >>> model = Modely("tracker", inputs=[T], outputs=[Output("position", position)]).build()
     >>> model({"T": pose[None]})["position"]
     array([[1., 2., 3.]], dtype=float32)
+
+    The position and the orientation of the end effector of a robot, to
+    compare with those a tracker measures:
+
+    >>> from nnodely.robotics import ForwardKinematics, Robot, RobotDef
+    >>> d = RobotDef.from_types("RR")
+    >>> robot = Robot(d)
+    >>> R_ee, p_ee = TransToRp()(ForwardKinematics(robot, "ee")(Input("q", dim=2)))
+    >>> R_ee.shape, p_ee.shape
+    (Shape(S=(), T=None, D=(3, 3)), Shape(S=(), T=None, D=(3,)))
 
     Properties & Relations
     ----------------------

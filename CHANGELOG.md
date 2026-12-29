@@ -58,6 +58,30 @@ All notable changes to nnodely are recorded here. The format follows
   MATLAB and PX4: reorder the x, y, z, w of ROS and SciPy.
 - **`RotVecToRot` and `Skew`**: the rotation matrix of an axis times an angle,
   and the skew-symmetric matrix of a vector, whose exponential it is.
+- **`nnodely.robotics`, a package for the dynamics and the kinematics of a
+  fixed-base robot arm**, as layers whose weights are its physical
+  parameters. It comes with nnodely, and its names are imported from it:
+  `from nnodely.robotics import Robot`. `RobotDef.from_urdf` reads a
+  URDF, as a path or as text, and `RobotDef.from_types("RRP")` makes a chain
+  of revolute and prismatic joints whose frames the layers learn; its frames
+  and joints are renamed by assigning `d.links` and `d.joints`.
+  `Robot(description, ...)` makes the parameters: the frames of the joints
+  and the mass, centre of mass and inertia of every body, each a
+  `Parameter`, a `Constant` or the values a `Parameter` starts from, as the
+  kernel of a `Fir`, constrained by default to stay physical. The layers:
+  - `InverseDynamics`, `ForwardDynamics`, `MassMatrix`, `BiasForce`,
+    `CoriolisTerm` and `GravityTerm`, by the recursive Newton-Euler, the
+    articulated-body and the composite-rigid-body algorithms;
+  - `Regressor`, the matrix of the torques linear in the inertial
+    parameters, `Robot.inertial_params`;
+  - `CenterOfMass` and `CenterOfMassJacobian`;
+  - `ForwardKinematics`, `Jacobian`, `JacobianDot`, `FrameVelocity`,
+    `FrameAcceleration` and `Imu`, of a frame, at points fixed to it,
+    `point=`, seen from another frame, `reference=`, and in the axes of the
+    frame, `axes=FrameAxes.FRAME`.
+
+  They train, save and export on every backend. See "Packages" in
+  the documentation.
 
 ### Changed
 

@@ -373,6 +373,10 @@ from nnodely.layers.transforms import (
 from nnodely import constraints
 from nnodely.constraints import ConstraintMethod
 
+# The packages of the application domains come with nnodely, loaded with it: a
+# saved model finds the classes of its layers only once they are imported.
+from nnodely import robotics
+
 # Public API
 __all__ = [
     "set_seed",
@@ -389,6 +393,7 @@ __all__ = [
     "Parameter",
     "Constant",
     "constraints",
+    "robotics",
     "ConstraintMethod",
     "Loop",
     "Buffer",
