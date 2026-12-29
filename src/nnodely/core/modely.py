@@ -3126,16 +3126,13 @@ class Modely:
             raise ValueError(f"weights is True, False or 'all', got {weights!r}.")
         # Loaded, a model with weights of its own is built: its Inputs need
         # names of their own, and its weights a Keras model to write them
-        # from. It is built to write them, not to run: what that would warn
-        # about is said once it is built to run.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            for model in _nodes_and_models(self)[1]:
-                # The model, and every block saving weights of its own.
-                if model is self or weights == "all" or (weights and model.built):
-                    model._check_inputs_apart(model._inputs)
-                    if weights and not model.built:
-                        model.build()
+        # from.
+        for model in _nodes_and_models(self)[1]:
+            # The model, and every block saving weights of its own.
+            if model is self or weights == "all" or (weights and model.built):
+                model._check_inputs_apart(model._inputs)
+                if weights and not model.built:
+                    model.build()
         ModelSerializer.serialize(self, path, weights=weights)
 
     @classmethod

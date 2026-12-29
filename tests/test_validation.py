@@ -340,6 +340,7 @@ def test_plot_writes_one_png_per_minimizer(tmp_path):
 
 
 @pytest.mark.extended
+@pytest.mark.filterwarnings("ignore:The model does not have any trainable weights")
 def test_plot_writes_a_file_of_its_own_for_every_figure(tmp_path):
     # Names alike once slugged, or alike but for case, and a minimizer named
     # like the history figure: each figure is a file of its own.
@@ -364,6 +365,7 @@ def test_plot_writes_a_file_of_its_own_for_every_figure(tmp_path):
     assert len(result.figures) == 6
 
 
+@pytest.mark.filterwarnings("ignore:The model does not have any trainable weights")
 def test_plot_adds_a_history_figure_when_given_one(tmp_path):
     name = "history_model"
     model = _identity_model(name)
@@ -518,6 +520,7 @@ def test_validate_reports_the_loss_train_reports_on_the_same_data():
     )
 
 
+@pytest.mark.filterwarnings("ignore:The model does not have any trainable weights")
 def test_a_short_last_batch_weighs_only_its_samples():
     ## 10 samples in batches of 4 leave a last batch of 2. The loss of each
     ## minimizer was logged as the plain mean of the batch losses, so it

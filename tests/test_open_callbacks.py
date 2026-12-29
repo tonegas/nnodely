@@ -941,6 +941,7 @@ def test_a_saved_model_keeps_what_feeds_its_inputs_back_and_where_they_start(
     )
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_saving_warns_of_feedback_the_loaded_model_would_lose(tmp_path):
     # A weight only an update reads: the model does not compute it, so the
     # weights file does not hold its current value.

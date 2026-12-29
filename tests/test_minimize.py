@@ -223,6 +223,7 @@ def test_minimize_keeps_an_explicit_constant_target():
     assert model._minimizers[0]["target"] is three
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_minimize_with_an_existing_name_replaces_it_and_warns():
     x, _, _, out = _gain_model()
     model = Modely("model", inputs=[x], outputs=[out])
@@ -239,6 +240,7 @@ def test_minimize_with_an_existing_name_replaces_it_and_warns():
     np.testing.assert_allclose(to_numpy(value), [3.0])
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_a_replaced_minimizer_is_the_one_trained():
     x, _, _, out = _gain_model()
     y = Input("y", tw=1)
@@ -685,6 +687,7 @@ def test_training_on_no_trainable_weight_is_refused():
         _training_loss(model, data)
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_a_minimizer_without_trainable_weights_warns_and_adds_a_constant():
     x, _, _, out = _gain_model()
     y = Input("y", tw=1)
@@ -844,6 +847,7 @@ def test_output_vs_output_trains_both_sides():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("rebuild", [True, False], ids=["rebuilt", "not_rebuilt"])
+@pytest.mark.filterwarnings("ignore:Gradients do not exist")
 def test_a_removed_minimizer_no_longer_trains_its_weights(rebuild):
     x = Input("x", tw=1)
     y = Input("y", tw=1)

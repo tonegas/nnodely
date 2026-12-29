@@ -13,6 +13,7 @@ name, a renamed output returned under it.
 
 import json
 import re
+import warnings
 
 import keras
 import numpy as np
@@ -990,6 +991,27 @@ def test_weights_all_saves_every_block_with_its_own_weights(tmp_path):
     np.testing.assert_allclose(to_numpy(loaded({"ba_a": data})["ba_o"]), [[[6.0]]])
     with pytest.raises(ValueError, match="True, False or 'all', got 'yes'"):
         outer.save(tmp_path / "other", weights="yes")  # type: ignore[arg-type]
+
+
+class _WarningImpl(keras.layers.Layer):
+    def call(self, x):
+        warnings.warn("a layer to look at", UserWarning)
+        return x
+
+
+class _Warning(Layer):
+    """A layer of the user's own, which warns where it is built."""
+
+    def build_layer(self):
+        return _WarningImpl(name=self.name)
+
+
+def test_save_shows_the_warnings_of_the_model_it_builds(tmp_path):
+    # Once hidden: the model is built after, so nothing said them again.
+    x = Input("sw_x", tw=1)
+    model = Modely("sw_model", inputs=[x], outputs=[Output("sw_y", _Warning()(x))])
+    with pytest.warns(UserWarning, match="a layer to look at"):
+        model.save(tmp_path / "model")
 
 
 def test_weights_all_refuses_a_block_whose_inputs_share_a_name(tmp_path):

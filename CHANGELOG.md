@@ -219,6 +219,8 @@ All notable changes to nnodely are recorded here. The format follows
   asked to implement `output_shape()`, `PReLU(shared_axes=5)` raised an
   `IndexError`, `EquationLearner(linear_in=Sigmoid())` an `AttributeError`,
   and a `LocalModel` factory returning no layer failed when called.
+- **`Modely.save`** hid the warnings of the models it builds to write their
+  weights, and nothing showed them again. They are now shown.
 
 ## [2.0.0]
 

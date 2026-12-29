@@ -1660,6 +1660,10 @@ def test_a_transformed_rotation_exports_to_onnx(tmp_path, k):
     )
 
 
+@pytest.mark.filterwarnings("ignore:You are using the legacy TorchScript")
+@pytest.mark.filterwarnings("ignore:The feature will be removed")
+@pytest.mark.filterwarnings("ignore:Converting a tensor to a Python integer")
+@pytest.mark.filterwarnings("ignore:torch.as_tensor results are registered")
 def test_a_transformed_rotation_by_the_backend_exports_to_onnx_on_tensorflow_alone(
     tmp_path,
 ):
