@@ -133,6 +133,10 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Fixed
 
+- **An array on the left of a stream**, `k * x` or `k + x` with `k` a NumPy
+  array, gave a NumPy array of streams, each `x` times one value of `k`.
+  NumPy now leaves the operation to the stream, which gives the layer, as
+  with the array on the right.
 - **`EquationLearner`** with a lambda among its functions trains on
   TensorFlow: the label of the lambda named its layers with `<lambda>`, which
   a TensorFlow graph refuses. They are now named with `lambda`.

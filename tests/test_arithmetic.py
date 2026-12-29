@@ -1,6 +1,7 @@
 import math
 
 from nnodely import Constant, Gradient, Input, Modely, Output, Parameter
+from nnodely.core.stream import Stream
 from nnodely.layers.arithmetic import Mod
 from nnodely.core.shape import Shape
 from nnodely.layers.arithmetic import (
@@ -645,3 +646,41 @@ def test_binary_ops_broadcast_the_dims_as_keras(tmp_path):
     # Axis 0 of (3, 4) is axis 1 of the product with (3, 3, 4), not axis 0.
     with pytest.raises(ValueError, match="different axes"):
         Cross(axis=0)([Input("a", dim=(3, 4)), Input("b", dim=(3, 3, 4))])
+
+
+def test_an_array_on_the_left_of_a_stream_gives_the_layer_of_the_stream():
+    # ------- NumPy leaves k * x to the stream -------
+    # Without it, NumPy multiplied each value of k by the whole x, and gave
+    # back an array of three streams.
+    x = Input("x", dim=3)
+    k = np.array([1.0, 2.0, 3.0])
+    relations = {
+        "scaled": k * x,
+        "shifted": k + x,
+        "less": k - x,
+        "ratio": k / x,
+        "number": np.float32(2.0) * x,
+    }
+    for relation in relations.values():
+        assert isinstance(relation, Stream)
+    model = Modely(
+        "arithmetic_array_left_model",
+        inputs=[x],
+        outputs=[Output(name, relation) for name, relation in relations.items()],
+    ).build()
+    data = np.array([[1.0, 2.0, 4.0]], np.float32)
+    result = model({"x": data})
+    expected = {
+        "scaled": k * data,
+        "shifted": k + data,
+        "less": k - data,
+        "ratio": k / data,
+        "number": 2.0 * data,
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(
+            to_numpy(result[name]), value, rtol=1e-6, err_msg=name
+        )
+    # A function of NumPy is no layer: Sin()(x) is.
+    with pytest.raises(TypeError, match="does not support ufuncs"):
+        np.sin(x)  # type: ignore[call-overload]

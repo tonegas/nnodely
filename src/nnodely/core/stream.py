@@ -145,6 +145,10 @@ class Stream(Node):
         """The sequence axes, outermost first."""
         return self.shape.seq
 
+    # NumPy leaves its operators to a stream: an array on the left, k * x,
+    # gives the layer of the stream, not an array of streams.
+    __array_ufunc__ = None
+
     def __add__(self, other):
         return _arithmetic().Add()([self, self._coerce_operand(other)])
 
