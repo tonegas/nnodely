@@ -43,7 +43,7 @@ repos:
         # pre-commit shows the output of a hook only at the end, and only if it
         # fails: writing to the terminal, if there is one, shows the progress.
         entry: >-
-          bash -c 'if (: > /dev/tty) 2> /dev/null;
+          bash -c 'if (echo > /dev/tty) 2> /dev/null;
           then exec uv run pytest > /dev/tty 2>&1;
           else exec uv run pytest; fi'
         language: system
