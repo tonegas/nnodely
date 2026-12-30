@@ -2783,9 +2783,13 @@ class Modely:
             training does not log ("which training does not log").
         TypeError
             If ``train_data`` or ``val_data`` is not a :class:`DataLoader`,
-            ``epochs`` or ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
-            ``verbose`` not ``True`` or ``False``, or ``early_stopping`` has
-            another type.
+            ``epochs`` or ``batch_size`` not an integer, ``lr`` not a number,
+            ``shuffle`` or ``verbose`` not ``True`` or ``False``, or
+            ``early_stopping`` has another type.
+        RuntimeError
+            If the loss becomes infinite or nan ("the training diverged"). The
+            training stops there, and the weights go back to their values
+            before it.
 
         See Also
         --------
@@ -2944,6 +2948,7 @@ class Modely:
             jit_compile=self._jit_compile,  # pyright: ignore[reportArgumentType]
             run_eagerly=self._jit_compile is False,
         )
+        start = self._keras_model.get_weights()
         with constraints._running(compiled=self._keras_model.jit_compile):
             history = self._keras_model.fit(
                 x=x_data,
@@ -2959,8 +2964,20 @@ class Modely:
                         else []
                     ),
                     *([stopper] if stopper is not None else []),
+                    # Without it Keras trains to the last epoch on nan.
+                    keras.callbacks.TerminateOnNaN(),
                 ],
                 validation_data=validation_data,
+            )
+        losses = history.history["loss"]
+        if not np.isfinite(losses[-1]):
+            # Not even a new build would draw the weights again.
+            self._keras_model.set_weights(start)
+            raise RuntimeError(
+                f"Model {self.name!r}: the training diverged at epoch "
+                f"{len(losses)}, where its loss is {losses[-1]}. The weights are "
+                "back to their values before train(). Lower the learning rate, "
+                "scale the data, or check that it holds no n/a values."
             )
         if resolved_optimizer.use_ema:
             # Keras writes the moving average into the variables at the end

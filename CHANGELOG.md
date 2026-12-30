@@ -186,6 +186,11 @@ All notable changes to nnodely are recorded here. The format follows
   version.** `Modely.load` refuses a file of another version, those of
   nnodely 2.0 included, with a `ValueError`: declare the model again and
   save it.
+- **A training that diverges stops with an error.** `Modely.train` ran every
+  epoch on a loss that is infinite or nan, and left the weights at nan. It now
+  stops at the first such batch, puts the weights back to their values before
+  the training, and raises a `RuntimeError`. A training on data that holds n/a
+  values ends the same way.
 
 ### Removed
 
