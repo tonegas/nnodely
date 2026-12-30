@@ -230,7 +230,7 @@ def test_minimize_with_an_existing_name_replaces_it_and_warns():
     model.minimize("error", out, Input("y", tw=1))
     model.minimize("other", out, 2.0)
 
-    with pytest.warns(UserWarning, match="'error' already exists"):
+    with pytest.warns(UserWarning, match="'error' already exists.*another name"):
         model.minimize("error", out, 1.0, loss="mae")
 
     assert [m["name"] for m in model._minimizers] == ["error", "other"]
@@ -697,7 +697,9 @@ def test_a_minimizer_without_trainable_weights_warns_and_adds_a_constant():
     model.build()
     data = _load(model)
 
-    with pytest.warns(UserWarning, match="'baseline'.*no trainable weight"):
+    with pytest.warns(
+        UserWarning, match=r"no trainable weight.*\['baseline'\]\.remove"
+    ):
         loss = _training_loss(model, data)
 
     X, Y = _column("data_1"), _column("data_3")

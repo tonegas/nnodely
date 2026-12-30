@@ -983,7 +983,9 @@ class DataLoader:
             # Raised from the DataLoader(...) call: __init__ -> read -> read
             # one simulation -> check one input -> here.
             warnings.warn(
-                f"'{label}': input '{name}' has {missing} n/a values, kept as NaN.",
+                f"'{label}': input '{name}' has {missing} n/a values, kept as "
+                "NaN: a minimizer that reads one gives a NaN loss. Fill them "
+                "before training.",
                 UserWarning,
                 stacklevel=6,
             )

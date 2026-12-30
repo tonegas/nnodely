@@ -791,8 +791,11 @@ def test_na_cells_are_kept_as_nan_with_a_warning(tmp_path):
         data = DataLoader(_csv_model(), source=tmp_path / "holes.csv")
 
     messages = {str(warning.message) for warning in caught}
-    assert "'holes.csv': input 'csv_x' has 1 n/a values, kept as NaN." in messages
-    assert "'holes.csv': input 'csv_y' has 1 n/a values, kept as NaN." in messages
+    for name in ("csv_x", "csv_y"):
+        assert (
+            f"'holes.csv': input '{name}' has 1 n/a values, kept as NaN: a minimizer "
+            "that reads one gives a NaN loss. Fill them before training."
+        ) in messages
     assert np.isnan(_column_values(data, "csv_x")[1])
     assert np.isnan(_column_values(data, "csv_y")[2])
 

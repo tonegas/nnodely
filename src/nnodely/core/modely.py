@@ -1655,7 +1655,7 @@ class Modely:
         ...     warnings.simplefilter("always")
         ...     model = model.minimize("level", y, 3.0)
         >>> str(caught[0].message)
-        "Minimizer 'level' already exists in model 'offset': it is replaced by the new one."
+        "Minimizer 'level' already exists in model 'offset': it is replaced by the new one. To keep both, give the new one another name."
 
         A target of another shape than the source is refused, not broadcast:
 
@@ -1692,7 +1692,8 @@ class Modely:
             if existing["name"] == name:
                 warnings.warn(
                     f"Minimizer {name!r} already exists in model {self.name!r}: "
-                    "it is replaced by the new one.",
+                    "it is replaced by the new one. To keep both, give the new "
+                    "one another name.",
                     UserWarning,
                     stacklevel=2,
                 )

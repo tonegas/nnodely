@@ -528,7 +528,8 @@ def _check_minimizers_train_weights(model, km: keras.Model) -> None:
         warnings.warn(
             f"Minimizer {name!r} of model {model.name!r} depends on no "
             "trainable weight: it adds a constant to the loss and trains "
-            "nothing.",
+            "nothing. Compare a stream computed with a trainable weight, or "
+            f"remove it with model.minimizers[{name!r}].remove().",
             UserWarning,
             stacklevel=3,
         )
