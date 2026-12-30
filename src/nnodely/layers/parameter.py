@@ -1,4 +1,5 @@
 import math
+import random
 from numbers import Integral
 from typing import cast
 
@@ -13,6 +14,7 @@ from nnodely.constraints import (
     _loaded,
     _saved,
 )
+from nnodely.core.checks import _refuse
 from nnodely.core.layer import Layer, _without_ones
 from nnodely.core.dag import Table
 from nnodely.core.shape import Shape
@@ -453,6 +455,25 @@ class _Value(Layer):
         return self
 
 
+def _check_initializer(owner: str, initializer) -> None:
+    """Refuse an initializer Keras does not know where it is declared: Keras
+    would refuse it at the build, without naming the Parameter."""
+    if isinstance(initializer, dict):
+        return  # of a saved model
+    # Keras draws a seed for every initializer it makes: put back, so that the
+    # check does not change the values drawn after keras.utils.set_random_seed.
+    state = random.getstate()
+    try:
+        keras.initializers.get(initializer)
+    except ValueError:
+        error = ValueError if isinstance(initializer, str) else TypeError
+        what = "the name of a Keras initializer or a keras.initializers.Initializer"
+        hint = "Such as 'zeros', 'random_normal' or 'glorot_uniform'."
+        _refuse(error, owner, "initializer", what, initializer, hint)
+    finally:
+        random.setstate(state)
+
+
 class Parameter(_Value):
     r"""A trainable value of a fixed shape, the same for every sample of the
     batch.
@@ -560,9 +581,11 @@ class Parameter(_Value):
         if ``value`` does not fill the shape ("shape error"), if the
         constraint has no meaning for ``dim``, if ``value`` is outside its
         set ("is outside the set"), or, with ``ConstraintMethod.TRANSFORM``,
-        if no ``z`` gives it ("no z gives").
+        if no ``z`` gives it ("no z gives"). If Keras knows no initializer
+        of the name given ("initializer is the name of").
     TypeError
-        If ``constraint`` is neither a constraint of
+        If ``initializer`` is neither a name nor an initializer. If
+        ``constraint`` is neither a constraint of
         :mod:`nnodely.constraints` nor a ``(low, high)`` tuple ("A
         constraint of your own is not supported").
 
@@ -806,6 +829,7 @@ class Parameter(_Value):
     ):
         self._trainable = bool(trainable)
         super().__init__(name, value, initializer, dim, tw, seq)
+        _check_initializer(self._owner(), initializer)
         if isinstance(constraint, tuple) and len(constraint) == 2:
             constraint = Interval(*constraint)
         if constraint is not None:

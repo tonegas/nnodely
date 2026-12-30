@@ -1449,7 +1449,7 @@ def test_a_stream_of_a_block_is_refused():
         model.minimize("bad", inner, Input("blk_meas", tw=1))
     # Another Input of the name of the model's would read its data.
     with pytest.raises(
-        ValueError, match="not the Input 'blk_z' model 'blk_outer' reads"
+        ValueError, match="of the name of one model 'blk_outer' already reads"
     ):
         model.minimize("bad", "blk_out", Input("blk_z", tw=1))
     # A bare Input is a column of the data, whatever model declares it.

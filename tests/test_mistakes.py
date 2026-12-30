@@ -1,6 +1,9 @@
 """Mistakes a user makes, once told by Keras, a backend, NumPy or pandas:
 nnodely names the object, says what is wrong and how to fix it."""
 
+import random
+import warnings
+
 import keras
 import numpy as np
 import pytest
@@ -59,6 +62,24 @@ def test_a_model_called_on_batches_of_different_sizes_lists_them():
     assert result["y"].shape == (3, 1, 1)
 
 
+def test_a_model_called_without_data_lists_its_inputs():
+    with pytest.raises(ValueError, match=r"without data: .*inputs \['x', 't'\]"):
+        _model()({})
+
+
+@pytest.mark.parametrize("initializer, error", [("nope", ValueError), (3, TypeError)])
+def test_an_unknown_initializer_is_refused_where_it_is_declared(initializer, error):
+    with pytest.raises(error, match="Parameter 'k': initializer is the name of a"):
+        Parameter("k", dim=1, initializer=initializer)
+
+
+def test_checking_an_initializer_leaves_the_random_state_alone():
+    random.seed(1)
+    state = random.getstate()
+    Parameter("k", dim=1, initializer="glorot_uniform")
+    assert random.getstate() == state
+
+
 def test_a_parameter_is_frozen_by_its_name():
     model = _model()
     with pytest.raises(TypeError, match=r"by name, .*freeze\(\); got Parameter"):
@@ -80,6 +101,25 @@ def test_an_empty_csv_is_named(tmp_path):
     (tmp_path / "empty.csv").touch()
     with pytest.raises(ValueError, match="'empty.csv' is empty"):
         DataLoader(_model(), source=tmp_path / "empty.csv")
+
+
+def test_a_csv_without_a_header_says_how_to_read_it(tmp_path):
+    path = tmp_path / "data.csv"
+    path.write_text("1.0,2.0\n3.0,4.0\n5.0,6.0\n")
+    with pytest.raises(ValueError, match=r"no header, give header=None"):
+        DataLoader(_model(), source=path)
+    # Read by index the columns are found, and the first sample is lost.
+    columns = {"x": 0, "t": 1}
+    with pytest.warns(UserWarning, match="first row is no sample.*header=None") as w:
+        assert len(DataLoader(_model(), source=path, format=columns)) == 1
+    assert [warning.filename for warning in w] == [__file__]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loader = DataLoader(_model(), source=path, header=None, format=columns)
+        assert len(loader) == 2
+        # A header of names is one, read by index too.
+        path.write_text("a,b\n1.0,2.0\n3.0,4.0\n")
+        assert len(DataLoader(_model(), source=path, format=columns)) == 1
 
 
 def test_validation_data_is_a_loader():
@@ -112,3 +152,13 @@ def test_a_malformed_urdf_is_refused():
 def test_a_robot_layer_takes_a_robot():
     with pytest.raises(TypeError, match="take a Robot, .*, got 'panda.urdf'"):
         CenterOfMass("panda.urdf")  # type: ignore[arg-type]
+
+
+def test_a_second_target_of_the_name_of_another_says_to_use_the_same_input():
+    x, reference = Input("x", tw=1), Input("t", tw=1)
+    y, z = Output("y", Fir()(x)), Output("z", Fir()(x))
+    model = Modely("model", inputs=[x], outputs=[y, z])
+    model.minimize("first", y, reference)
+    with pytest.raises(ValueError, match="another Input of the name.*the same Input"):
+        model.minimize("second", z, Input("t", tw=1))
+    model.minimize("second", z, reference)

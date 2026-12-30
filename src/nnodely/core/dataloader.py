@@ -72,6 +72,21 @@ class OnShort(StrEnum):
     SKIP = "skip"
 
 
+def _no_header_hint(df: pd.DataFrame) -> str:
+    """How to read a CSV whose first row, taken as its header, holds numbers:
+    empty if it holds none."""
+    for column in df.columns:
+        try:
+            float(column if isinstance(column, str) else "")
+        except ValueError:
+            continue
+        return (
+            f"Its header holds the number {column!r}: if the file has no header, "
+            "give header=None and the index of each column, format={'x': 0}."
+        )
+    return ""
+
+
 class DataLoader:
     r"""The samples a built model reads, cut from recorded signals.
 
@@ -192,6 +207,14 @@ class DataLoader:
         If a key is an Input the model does not read ("does not read the
         Input"), or if a key of ``format`` names none ("has no Input
         named") while an Input of the model is missing from ``format``.
+
+    Warns
+    -----
+    UserWarning
+        If an Input holds n/a values, kept as NaN ("n/a values"). If columns
+        are read by index and the header of a CSV file holds numbers: without
+        ``header=None`` the first sample is lost ("the first row is no
+        sample").
 
     See Also
     --------
@@ -848,10 +871,22 @@ class DataLoader:
             else:
                 files = [path]
             self._num_files = len(files)
-            return [
-                (file.name, self._read_frame(self._read_csv(file), file.name))
-                for file in files
-            ]
+            read, hint = [], ""
+            for file in files:
+                df = self._read_csv(file)
+                read.append((file.name, self._read_frame(df, file.name)))
+                if not hint and (found := _no_header_hint(df)):
+                    hint = f"'{file.name}': the first row is no sample. {found}"
+            # Columns read by name are in the header: only an index can hide
+            # a first sample taken as the header.
+            if hint and any(
+                isinstance(column, (int, np.integer))
+                for node in self._nodes
+                for column in self._columns(node)
+            ):
+                # Raised from the DataLoader(...) call: __init__ -> read -> here.
+                warnings.warn(hint, UserWarning, stacklevel=3)
+            return read
 
         items = source if isinstance(source, (list, tuple)) else [source]
         simulations = []
@@ -902,7 +937,8 @@ class DataLoader:
                 missing.extend(absent)
         if missing:
             raise ValueError(
-                f"'{label}' is missing required columns or indices: {missing}"
+                f"'{label}' is missing required columns or indices: {missing}. "
+                f"{_no_header_hint(df)}".rstrip()
             )
 
         data = {}

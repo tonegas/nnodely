@@ -209,14 +209,18 @@ All notable changes to nnodely are recorded here. The format follows
     days: convert them to numbers first.
 - **Text among the numbers of a `DataLoader`** raises an error that names the
   Input and the file, no longer one of pandas or NumPy.
+- **A CSV without a header** read without `header=None` lost its first sample
+  without a word when its columns are given by index: a warning now says so.
+  With the columns missing, the error says to give `header=None`.
 - **Mistakes that Keras, a backend, NumPy or Python answered** now raise an
   error of nnodely that says how to fix them: a model called on arrays of
   objects or text, or on batches of different sizes; a `DataLoader` made for a
   model with other windows, made without a model, reading an empty CSV or
   indexed by something else than a number; `val_data` that is no
   `DataLoader`; an optimizer given as a class; an `Output` of something else
-  than a stream; `inputs` or `outputs` that are not a list; a malformed URDF;
-  and a layer of a robot given something else than a `Robot`.
+  than a stream; `inputs` or `outputs` that are not a list; an `initializer`
+  of a `Parameter` that Keras does not know, refused at the declaration and no
+  longer at the build; a malformed URDF; and a layer of a robot given something else than a `Robot`.
 - **An array on the left of a stream**, `k * x` or `k + x` with `k` a NumPy
   array, gave a NumPy array of streams, each `x` times one value of `k`.
   NumPy now leaves the operation to the stream, which gives the layer, as

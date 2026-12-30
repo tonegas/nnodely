@@ -561,6 +561,11 @@ class Modely:
             missing = [node.name for node in self._inputs if node not in given]
             if missing:
                 names = [node.name for node in self._inputs]
+                if not values:
+                    raise ValueError(
+                        f"Model {self.name!r} is called without data: give an "
+                        f"array, or a stream, for each of its inputs {names}."
+                    )
                 raise ValueError(
                     f"Model {self.name!r} has {len(names)} inputs {names}: used "
                     f"as a block it takes a stream for each, and {missing} have "
@@ -1610,8 +1615,9 @@ class Modely:
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
-            reads ("is not the Input"). If the target, read from the data,
-            has another shape than the source ("must have the same shape").
+            reads ("is not the Input", "is another Input of the name"). If
+            the target, read from the data, has another shape than the source
+            ("must have the same shape").
         KeyError
             If a name given for ``source`` or ``target`` is the name of no
             stream of the model ("is not the name of a stream"). The error is

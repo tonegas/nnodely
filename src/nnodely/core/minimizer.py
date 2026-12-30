@@ -380,6 +380,14 @@ def _refuse_foreign(model, nodes, known: set[int], value, side: str, minimizer: 
                 )
             twin = inputs.get(node.name)
             if twin is not None and twin is not node:
+                if id(node) not in _graph_owners(model):
+                    raise ValueError(
+                        f"Minimizer {minimizer!r}: {reads} is another Input of "
+                        f"the name of one model {model.name!r} already reads, and "
+                        "the data is fed by input name. Use the same Input for "
+                        f"both, model.inputs[{node.name!r}], or give this one a "
+                        "name of its own."
+                    )
                 raise ValueError(
                     f"Minimizer {minimizer!r}: {reads} is not the Input "
                     f"{node.name!r} model {model.name!r} reads, but another of "
