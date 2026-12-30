@@ -319,9 +319,9 @@ class Signal:
 def _evaluate(model, terms, x_data: dict, mask, n_samples: int) -> list:
     """What each minimizer compares over the dataset, as training sees it.
 
-    Returns, for each term in the order of ``terms``, its loss over the whole dataset, its source, its
-    target aligned with it, and the mask of their real points, None when no
-    point was padded.
+    Returns, for each term in the order of ``terms``, its loss over the whole
+    dataset, the same weighted by its gain, its source, its target aligned
+    with it, and the mask of their real points, None when no point was padded.
 
     ``training=False`` is the backend-independent switch: it is what tells
     every Keras layer to take its inference branch, so no per-backend module
@@ -331,7 +331,7 @@ def _evaluate(model, terms, x_data: dict, mask, n_samples: int) -> list:
     # Every input is there: Modely._training_arrays checked it.
     input_names = [node.name for node in model._train_inputs]
 
-    losses = [0.0] * len(terms)
+    losses = np.zeros((len(terms), 2))  # as it is, and weighted by the gain
     parts: list[tuple[list, list, list]] = [([], [], []) for _ in terms]
     for start in range(0, n_samples, _INFERENCE_CHUNK):
         stop = min(start + _INFERENCE_CHUNK, n_samples)
@@ -341,10 +341,10 @@ def _evaluate(model, terms, x_data: dict, mask, n_samples: int) -> list:
         for index, term in enumerate(terms):
             source = outputs[term.source]
             target = MinimizerModel._align_target(term, outputs[term.target], source)
-            value = keras.ops.convert_to_numpy(
-                MinimizerModel._term_loss(term, source, target, y)
-            )
-            losses[index] += float(value) * (stop - start)  # type: ignore[arg-type]
+            losses[index] += [
+                float(keras.ops.convert_to_numpy(value)) * (stop - start)  # type: ignore[arg-type]
+                for value in MinimizerModel._term_loss(term, source, target, y)
+            ]
 
             sources, targets, valids = parts[index]
             sources.append(keras.ops.convert_to_numpy(source))
@@ -355,7 +355,7 @@ def _evaluate(model, terms, x_data: dict, mask, n_samples: int) -> list:
 
     return [
         (
-            loss / n_samples,
+            *(float(value) for value in loss / n_samples),
             np.concatenate(sources),
             np.concatenate(targets),
             np.concatenate(valids) if valids else None,
@@ -387,14 +387,14 @@ def validate(
     # The total first, as Keras logs it: every loss weighted by its gain.
     losses = dict(loss=0.0)
     signals = {}
-    for minimizer, term, (loss, source, target, valid) in zip(
+    for minimizer, term, (loss, weighted, source, target, valid) in zip(
         model._minimizers, terms, compared
     ):
         stream = minimizer["source"].shape
         shape = Shape.from_tensor_shape(
             source.shape[1:], seq_rank=stream.seq_rank, tw=stream.tw is not None
         )
-        losses["loss"] += term.gain * loss
+        losses["loss"] += weighted
         losses[f"loss_{term.name}"] = loss
         signals[term.name] = Signal(term.name, source, target, valid, shape)
 

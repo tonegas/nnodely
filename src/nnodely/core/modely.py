@@ -1556,7 +1556,7 @@ class Modely:
         source: Output | Stream | str,
         target: Output | Stream | str | float | None = None,
         loss: str | dict[str, Any] | keras.losses.Loss | Callable = "mse",
-        gain: float = 1.0,
+        gain: float | list | tuple | np.ndarray = 1.0,
     ):
         r"""Register an objective: a loss between two streams that
         :meth:`train` minimizes. Return the model itself.
@@ -1603,10 +1603,17 @@ class Modely:
             ``keras.losses.Loss`` instance, or a function
             ``loss(y_true, y_pred)`` that computes with ``keras.ops`` and
             returns a value per sample.
-        gain : float, default 1.0
+        gain : float or array-like, default 1.0
             The weight of the objective in the total loss, a finite number not
             below zero. ``0.5`` halves its importance, ``2.0`` doubles it. Its
             own logged and validated loss is not weighted.
+
+            An array weighs each value of the source by itself: it broadcasts,
+            as a NumPy array, to the shape of a sample, ``(*seq, tw, *dim)``.
+            One that changes along the last axis needs a loss that compares
+            each value by itself: ``"mse"``, ``"mae"``, ``"mape"``,
+            ``"msle"``, ``"huber"``, ``"log_cosh"``, ``"hinge"``,
+            ``"squared_hinge"`` or ``"poisson"``.
 
         Returns
         -------
@@ -1619,7 +1626,9 @@ class Modely:
             If ``name`` is empty or holds a slash or a backslash ("name is a
             non-empty string"). If ``loss`` is unknown ("Unknown or invalid
             Keras loss"). If ``gain`` is negative or not finite ("gain is a
-            finite non-negative number").
+            finite non-negative number"). If an array of gains does not fit
+            the source ("does not broadcast to") or the loss ("changes along
+            the last axis").
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
@@ -1631,8 +1640,9 @@ class Modely:
             stream of the model ("is not the name of a stream"). The error is
             also a ``ValueError``.
         TypeError
-            If ``name`` is not a string ("name is a string"), ``gain`` is not a
-            number, or ``source`` is neither a stream nor a name.
+            If ``name`` is not a string ("name is a string"), ``gain`` is
+            neither a number nor an array of them, or ``source`` is neither a
+            stream nor a name.
 
         Warns
         -----
@@ -1657,6 +1667,10 @@ class Modely:
         rollout steps padded onto shorter simulations add zero. Only the
         objectives of this model are trained: those of the models it calls
         are each trained by their own model.
+
+        With an array of gains, :math:`g_i \, L_i` is the mean of the loss of
+        each value times its gain: the sum is divided by the number of values,
+        not by the sum of the gains.
 
         Basic Examples
         --------------
@@ -1699,6 +1713,16 @@ class Modely:
         >>> model.minimizers["robust"].gain
         0.5
 
+        A gain for each step of a window, that trusts the first steps of a
+        prediction more than the last:
+
+        >>> u = Input("u", tw=3)
+        >>> horizon = Output("horizon", u * Parameter("k", value=[1.0]))
+        >>> planner = Modely("planner", inputs=[u], outputs=[horizon])
+        >>> planner = planner.minimize("track", horizon, 0.0, gain=[[1.0], [0.5], [0.1]])
+        >>> planner.minimizers["track"].gain.shape
+        (3, 1)
+
         Possible Issues
         ---------------
         A name registered again replaces its objective, with a warning:
@@ -1717,7 +1741,18 @@ class Modely:
             ...
         ValueError: Minimizer 'window' compares 'y' of shape Shape(S=(), T=1, D=(1,)) with 'y_window' of shape Shape(S=(), T=3, D=(1,))...
 
+        An array of gains aligns from the right, as in NumPy: a gain for each
+        step of a window needs the axis of the features too.
+
+        >>> planner.minimize("steps", horizon, 0.0, gain=[1.0, 0.5, 0.1])
+        Traceback (most recent call last):
+            ...
+        ValueError: Minimizer 'steps': gain has shape (3,), which does not broadcast to a sample of 'horizon', (3, 1). For a gain per step of the window, reshape it to (3, 1).
+
         .. versionadded:: 2.0
+
+        .. versionchanged:: 2.1
+           ``gain`` also takes an array.
         """
         self._check_minimizer_name(
             name, [m for m in self._minimizers if m["name"] != name]
@@ -1733,7 +1768,7 @@ class Modely:
         target = _minimizer_stream(self, target, "target", name)
         _check_sides(self, source, target, name)
         resolved_loss = _resolve_loss(loss)
-        gain = _validate_gain(gain, name)
+        gain = _validate_gain(gain, name, source, resolved_loss)
         minimizer = {
             "name": name,
             "source": source,
@@ -1779,9 +1814,15 @@ class Modely:
                 value, [m for m in self._minimizers if m is not minimizer]
             )
         elif key == "gain":
-            value = _validate_gain(value, minimizer["name"])
+            value = _validate_gain(
+                value, minimizer["name"], minimizer["source"], minimizer["loss"]
+            )
         else:
             value = _resolve_loss(value)
+            # An array of gains does not go with every loss.
+            _validate_gain(
+                minimizer["gain"], minimizer["name"], minimizer["source"], value
+            )
         minimizer[key] = value
 
     # -------------------------------------------------------------------------
@@ -2236,7 +2277,7 @@ class Modely:
         - ``source`` and ``target``: the streams it compares. A number given
           as the target is a :class:`Constant`;
         - ``loss``: the loss function;
-        - ``gain``: its weight in the total loss;
+        - ``gain``: its weight in the total loss, a number or an array;
         - ``model``: the model it belongs to.
 
         Setting ``name``, ``loss`` or ``gain`` of an entry changes the

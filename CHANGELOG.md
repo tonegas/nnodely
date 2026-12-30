@@ -92,6 +92,11 @@ All notable changes to nnodely are recorded here. The format follows
 - **Open in Colab**: the page of every tutorial links to its notebook in
   Google Colab, in place of the source of the page. The first cell of a
   notebook installs nnodely when it runs in Colab.
+- **A gain for each value of an objective**: `gain` in `Modely.minimize`, and
+  the `gain` of a minimizer, also take an array that broadcasts to a sample of
+  the source. It weighs the steps of a sequence or of a window, the features,
+  or parameters of different scales, each by itself. The logged loss stays
+  unweighted.
 
 ### Changed
 

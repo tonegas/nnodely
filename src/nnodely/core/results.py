@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import numpy as np
+
 from nnodely.layers.parameter import Constant
 from nnodely.utils.printers import _table
 
@@ -26,6 +28,11 @@ def _target_label(target) -> str | float:
     ):
         return float(target.value.ravel()[0])
     return target.name
+
+
+def _gain_label(gain) -> str:
+    """How the gain of a minimizer prints: a number, or the shape of an array."""
+    return f"array{gain.shape}" if isinstance(gain, np.ndarray) else str(gain)
 
 
 def _minimizer_fields(minimizers: list[dict]) -> dict:
@@ -155,7 +162,7 @@ class TrainResult(_Result):
             row = (
                 name,
                 m["loss"],
-                str(m["gain"]),
+                _gain_label(m["gain"]),
                 _value(self.losses[f"loss_{name}"][-1]),
             )
             if validated:
@@ -249,7 +256,7 @@ class ValidationResult(_Result):
                 m["source"],
                 str(m["target"]),
                 m["loss"],
-                str(m["gain"]),
+                _gain_label(m["gain"]),
                 _value(self.losses[f"loss_{name}"]),
             )
             for name, m in self.minimizers.items()

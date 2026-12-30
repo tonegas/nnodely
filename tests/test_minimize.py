@@ -15,6 +15,7 @@ not move, so the epoch loss is exactly the loss at the initial weights.
 import glob
 import os
 import re
+from typing import Any
 
 import keras
 import numpy as np
@@ -33,7 +34,9 @@ from nnodely import (
 )
 from conftest import CONVERGED, to_numpy
 from nnodely import TimeRange, TimeSelect
+from nnodely.core.minimizer import MinimizerModel, _MinimizerTerm
 from nnodely.core.stream import Stream
+from nnodely.utils.utils import _resolve_loss
 
 
 DATASETS = os.path.join(os.path.dirname(__file__), "datasets")
@@ -1087,8 +1090,23 @@ def test_gains_set_the_trade_off_between_conflicting_minimizers():
         (float("nan"), ValueError),
         (True, TypeError),
         ("2", TypeError),
+        ([[-1.0]], ValueError),
+        ([float("nan")], ValueError),
+        ([True], TypeError),
+        (["2"], TypeError),
+        ([[1.0], [1.0, 2.0]], ValueError),
     ],
-    ids=["negative", "nan", "bool", "str"],
+    ids=[
+        "negative",
+        "nan",
+        "bool",
+        "str",
+        "negative array",
+        "nan array",
+        "bool array",
+        "str array",
+        "ragged",
+    ],
 )
 def test_minimize_rejects_an_invalid_gain(gain, error):
     x, _, _, out = _gain_model()
@@ -1097,6 +1115,185 @@ def test_minimize_rejects_an_invalid_gain(gain, error):
     with pytest.raises(error, match="gain"):
         model.minimize("error", out, 1.0, gain=gain)
     assert model._minimizers == []
+
+
+# A gain of an array weighs each value of the source by itself.
+
+_VALUES = {
+    "mse": lambda t, y: (t - y) ** 2,
+    "mae": lambda t, y: np.abs(t - y),
+    "huber": lambda t, y: np.where(
+        np.abs(t - y) <= 1, 0.5 * (t - y) ** 2, np.abs(t - y) - 0.5
+    ),
+}
+
+
+def _window_model(loss, gain):
+    """``out = k * x`` on windows of 3 steps of 2 features, against ``t``."""
+    x, t = Input("x", tw=3, dim=2), Input("t", tw=3, dim=2)
+    k = Parameter("k", value=[1.0, 1.0])
+    out = Output("out", x * k)
+    model = Modely("model", inputs=[x], outputs=[out])
+    model.minimize("fit", out, t, loss=loss, gain=gain).build()
+    rng = np.random.default_rng(0)
+    source = {"x": rng.normal(size=(10, 2)), "t": 2 * rng.normal(size=(10, 2))}
+    return model, DataLoader(model, source=source), k
+
+
+@pytest.mark.parametrize("loss", _VALUES)
+@pytest.mark.parametrize(
+    "gain",
+    [[1.0, 0.1], [[1.0], [0.5], [0.0]], [[1, 2], [3, 4], [5, 6]], [[0.5]]],
+    ids=["features", "steps", "values", "one"],
+)
+def test_an_array_of_gains_weighs_each_value(loss, gain):
+    model, data, _ = _window_model(loss, gain)
+    arrays = data.as_dict()
+    values = _VALUES[loss](arrays["t"], arrays["x"])
+    expected = np.mean(values), np.mean(values * np.asarray(gain))
+
+    trained = model.train(data, epochs=1, batch_size=3, lr=0.0, verbose=False)
+    validated = model.validate(data)
+    for losses in (
+        {key: value[0] for key, value in trained.losses.items()},
+        validated.losses,
+    ):
+        found = losses["loss_fit"], losses["loss"]
+        # The total of an epoch is the mean of its batches, of 3, 3 and 2.
+        np.testing.assert_allclose(found, expected, rtol=1e-5)
+
+
+def test_an_array_of_gains_scales_the_step_of_each_weight():
+    gain = np.array([1.0, 0.25])
+    model, data, k = _window_model("mse", gain)
+    arrays = data.as_dict()
+    x, t = arrays["x"], arrays["t"]
+    options: dict[str, Any] = dict(optimizer="sgd", lr=0.1, batch_size=len(data))
+    model.train(data, epochs=1, verbose=False, **options)
+    # Half: each weight reads one of the two features the loss averages.
+    gradient = gain * np.mean(2 * (x - t) * x, axis=(0, 1)) / 2
+    np.testing.assert_allclose(to_numpy(k.value), 1.0 - 0.1 * gradient, rtol=1e-5)
+
+
+def test_a_gain_of_equal_values_is_the_gain_of_their_number():
+    totals = [
+        model.validate(data).losses["loss"]
+        for model, data, _ in (
+            _window_model(loss, gain)
+            for loss in ("cosine_similarity", keras.losses.Huber(reduction="sum"))
+            for gain in (0.5, np.full((3, 2), 0.5))
+        )
+    ]
+    np.testing.assert_allclose(totals[0::2], totals[1::2], rtol=1e-5)
+
+
+def test_a_loss_of_the_user_takes_a_gain_per_step():
+    def distance(y_true, y_pred):
+        return keras.ops.sum(keras.ops.abs(y_true - y_pred), axis=-1)
+
+    gain = [[1.0], [0.5], [0.1]]
+    model, data, _ = _window_model(distance, gain)
+    arrays = data.as_dict()
+    values = np.abs(arrays["t"] - arrays["x"]).sum(axis=-1, keepdims=True)
+    expected = np.mean(values * np.asarray(gain))
+    np.testing.assert_allclose(model.validate(data).losses["loss"], expected, rtol=1e-5)
+
+    model.minimizers["fit"].loss = lambda y_true, y_pred: keras.ops.mean(y_pred)
+    with pytest.raises(ValueError, match="'fit': its gain is an array.*axis=-1"):
+        model.validate(data)
+
+
+def test_an_array_of_gains_leaves_the_padded_steps_out():
+    # Two rollouts of 3 steps, the second padded after the first.
+    source = np.arange(1.0, 13.0, dtype=np.float32).reshape(2, 3, 1, 2)
+    target = np.zeros_like(source)
+    mask = np.array([[1, 1, 1], [1, 0, 0]], np.float32)
+    gain = np.array([1.0, 0.1], np.float32)
+    for loss in ("mse", keras.losses.MeanSquaredError()):
+        term = _MinimizerTerm("fit", "y", "t", False, _resolve_loss(loss), True, gain)
+        found = MinimizerModel._term_loss(
+            term, *(keras.ops.convert_to_tensor(a) for a in (source, target, mask))
+        )
+        kept = source**2 * mask[..., None, None]
+        np.testing.assert_allclose(
+            [float(keras.ops.convert_to_numpy(value)) for value in found],
+            [kept.mean(), (kept * gain).mean()],
+            rtol=1e-5,
+        )
+
+
+@pytest.mark.parametrize(
+    "gain, message",
+    [
+        ([1.0, 2.0, 3.0], r"\(3,\).*sample of 'out', \(3, 2\).*reshape it to \(3, 1\)"),
+        (np.ones((2, 3, 2)), r"shape \(2, 3, 2\), which does not broadcast"),
+    ],
+    ids=["window", "rank"],
+)
+def test_a_gain_of_another_shape_than_the_source_is_refused(gain, message):
+    with pytest.raises(ValueError, match=message):
+        _window_model("mse", gain)
+
+
+def test_a_gain_per_step_of_a_window_has_the_axes_on_its_right():
+    x = Input("x", tw=3, dim=2)
+    out = Output("out", x * Parameter("k", value=[1.0, 1.0]))
+    model = Modely("model", inputs=[x], outputs=[out])
+    with pytest.raises(ValueError, match=r"of the window, .* to \(3, 1\)"):
+        model.minimize("fit", out, 0.0, gain=[1.0, 0.5, 0.1])
+
+
+def test_a_gain_per_step_of_a_sequence_has_the_axes_on_its_right():
+    x = Input("x", seq=4, tw=3, dim=2)
+    out = Output("out", x * Parameter("k", value=[1.0, 1.0]))
+    model = Modely("model", inputs=[x], outputs=[out])
+    with pytest.raises(ValueError, match=r"of the sequence, .* to \(4, 1, 1\)"):
+        model.minimize("fit", out, 0.0, gain=[1.0, 0.5, 0.2, 0.1])
+    with pytest.raises(ValueError, match="align from the right"):
+        model.minimize("fit", out, 0.0, gain=np.ones((4, 1)))
+
+    gain = np.reshape([1.0, 0.5, 0.2, 0.1], (4, 1, 1))
+    model.minimize("fit", out, 0.0, gain=gain).build()
+    values = np.random.default_rng(0).random((5, 4, 3, 2), np.float32)
+    data = DataLoader(model, source={"x": values}, windowed=True)
+    np.testing.assert_allclose(
+        model.validate(data).losses["loss"], np.mean(gain * values**2), rtol=1e-5
+    )
+
+
+def test_a_gain_along_a_dynamic_sequence_has_size_one():
+    x = Input("x", tw=1, seq=-1)
+    out = Output("out", x * Parameter("k", value=[1.0]))
+    model = Modely("model", inputs=[x], outputs=[out])
+    with pytest.raises(ValueError, match="dynamic length, None, its size is 1"):
+        model.minimize("fit", out, 0.0, gain=np.ones((4, 1, 1)))
+    model.minimize("fit", out, 0.0, gain=np.ones((1, 1, 1)))
+
+
+def test_a_gain_along_the_last_axis_needs_a_loss_of_each_value():
+    message = "'cosine_similarity' gives one value for the whole axis"
+    with pytest.raises(ValueError, match=message):
+        _window_model("cosine_similarity", [1.0, 0.1])
+    # Set later, the loss is checked against the gain, and the gain kept.
+    model, _, _ = _window_model("mse", [1.0, 0.1])
+    fit = model.minimizers["fit"]
+    with pytest.raises(ValueError, match=message):
+        fit.loss = "cosine_similarity"
+    assert fit.loss is keras.losses.mean_squared_error
+
+
+def test_an_array_of_gains_is_a_copy_printed_by_its_shape():
+    gain = np.array([1.0, 0.1])
+    model, data, _ = _window_model("mse", gain)
+    gain[:] = 5.0
+    fit = model.minimizers["fit"]
+    np.testing.assert_allclose(fit.gain, [1.0, 0.1])
+    with pytest.raises(ValueError, match="read-only"):
+        fit.gain[0] = 5.0  # type: ignore[index]
+    for shown in (repr(fit), str(model.minimizers), str(model.validate(data))):
+        assert "array(2,)" in shown
+    fit.gain = 0.5
+    assert fit.gain == 0.5
 
 
 def _cells(line):
