@@ -354,7 +354,7 @@ Properties: `built`, `inputs`, `outputs`, `minimizers` (a tuple of `Minimizer` o
   - `Sin()(y)`: a target computed from the data.
   - `None`: residual.
 - `loss`: any Keras loss (a name such as `"mse"`, `"mae"`, `"huber"`, `"log_cosh"`), a `keras.losses.Loss` instance, a serialized config, or a callable `loss(y_true, y_pred)`.
-- `gain`: the weight of the objective in the total loss, `Σ gain_i · loss_i`. Its logged and validated loss stays unweighted.
+- `gain`: the weight of the objective in the total loss, `Σ gain_i · loss_i`. Its logged and validated loss stays unweighted. An array weighs each value: it broadcasts to a sample of the source, `(*seq, tw, *dim)` (a gain per step of a window of 5 is `(5, 1)`, not `(5,)`), and the weighted loss is `mean(gain * loss of each value)`. Along the last axis it can change only with `mse`, `mae`, `mape`, `msle`, `huber`, `log_cosh`, `hinge`, `squared_hinge`, `poisson` [verified].
 - Shapes: a constant target (a number, a Constant) broadcasts to the source; a target read from data must have exactly the source's shape, or `train()` and `validate()` raise (e.g. a window of 3 against a one-sample source) [verified].
 
 `train(...)`

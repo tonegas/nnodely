@@ -9,7 +9,7 @@ from nnodely.core.checks import _checked_float, _refuse
 from nnodely.core.dag import Table, _nodes_by_model, _resolve, _toposort
 from nnodely.core.layer import Layer
 from nnodely.core.shape import OUTER_AXIS, expand_to_rank, outer_view
-from nnodely.core.results import _loss_name, _target_label
+from nnodely.core.results import _gain_label, _loss_name, _target_label
 from nnodely.core.stream import Node, Stream, _object_repr
 from nnodely.layers.input import Input
 from nnodely.layers.output import Output
@@ -82,16 +82,78 @@ def _reaches_trainable_weight(node) -> bool:
     return False
 
 
-def _validate_gain(gain, minimizer: str) -> float:
-    """A minimizer's weight in the total loss: a finite number, not negative.
+#: The losses of Keras that compare each value by itself and average over the
+#: last axis: on a last axis of size 1 they give the loss of each value.
+_VALUE_LOSSES = (
+    keras.losses.mean_squared_error,
+    keras.losses.mean_absolute_error,
+    keras.losses.mean_absolute_percentage_error,
+    keras.losses.mean_squared_logarithmic_error,
+    keras.losses.huber,
+    keras.losses.log_cosh,
+    keras.losses.hinge,
+    keras.losses.squared_hinge,
+    keras.losses.poisson,
+)
+
+
+def _validate_gain(gain, minimizer: str, source: Stream, loss) -> float | np.ndarray:
+    """A minimizer's weight in the total loss: a finite number, not negative,
+    or an array of them that broadcasts to a sample of ``source``.
 
     A negative gain would maximize the error it weighs.
     """
-    owner, what = f"Minimizer {minimizer!r}", "a finite non-negative number"
-    gain = _checked_float(owner, "gain", gain, minimum=0, what=what)
-    if math.isinf(gain):
+    owner = f"Minimizer {minimizer!r}"
+    what = "a finite non-negative number, or an array of them"
+    if isinstance(gain, np.ndarray) and gain.ndim == 0:
+        gain = gain.item()
+    if not isinstance(gain, (list, tuple, np.ndarray)):
+        gain = _checked_float(owner, "gain", gain, minimum=0, what=what)
+        if math.isinf(gain):
+            _refuse(ValueError, owner, "gain", what, gain)
+        return gain
+
+    try:
+        given = np.asarray(gain)
+    except ValueError:  # rows of different lengths
         _refuse(ValueError, owner, "gain", what, gain)
-    return gain
+    if given.dtype.kind not in "iuf":
+        _refuse(TypeError, owner, "gain", what, gain)
+    values = given.astype(np.float32)  # a copy: the caller's can change later
+    if not np.isfinite(values).all() or (values < 0).any():
+        _refuse(ValueError, owner, "gain", what, gain)
+
+    sizes = source.shape.tuple
+    if len(values.shape) > len(sizes) or any(
+        size not in (1, axis) for size, axis in zip(values.shape[::-1], sizes[::-1])
+    ):
+        hint = " The axes align from the right, and one of size 1 broadcasts."
+        # One gain per step, without the axes on its right.
+        if values.shape == (source.tw,):
+            shape = (source.tw, *(1 for _ in source.dim))
+            hint = f" For a gain per step of the window, reshape it to {shape}."
+        elif source.shape.seq_rank and values.shape == sizes[:1]:
+            shape = (*values.shape, *(1 for _ in sizes[1:]))
+            hint = f" For a gain per step of the sequence, reshape it to {shape}."
+        elif None in sizes:
+            hint = " Along an axis of dynamic length, None, its size is 1."
+        raise ValueError(
+            f"{owner}: gain has shape {values.shape}, which does not broadcast to "
+            f"a sample of {source.name!r}, {sizes}.{hint}"
+        )
+    if (values != values[..., :1]).any() and not _compares_values(loss):
+        raise ValueError(
+            f"{owner}: its gain changes along the last axis, but its loss "
+            f"{_loss_name(loss)!r} gives one value for the whole axis. Give a gain "
+            "of size 1 there, or a loss that compares each value by itself, such "
+            "as 'mse', 'mae' or 'huber'."
+        )
+    values.flags.writeable = False  # set another gain: a change here is not checked
+    return values
+
+
+def _compares_values(loss) -> bool:
+    return getattr(loss, "fn", loss) in _VALUE_LOSSES
 
 
 class _MinimizerTerm:
@@ -105,10 +167,11 @@ class _MinimizerTerm:
         target_constant,
         loss,
         masked,
-        gain=1.0,
+        gain: float | np.ndarray = 1.0,
     ):
         self.name = name
-        self.gain = gain  # weight of this term in the total loss
+        # weight of this term in the total loss, or of each of its values
+        self.gain = gain
         self.source = source  # name of the graph output holding the prediction
         self.target = target  # name of the graph output holding the reference
         # a target computed from constants alone, which broadcasts to its source
@@ -208,8 +271,9 @@ class MinimizerModel(keras.Model):
 
     @staticmethod
     def _term_loss(term, source, target, y):
-        """One minimizer's loss: ``source`` against its aligned ``target``,
-        with the padded rollout steps the mask ``y`` marks left out.
+        """One minimizer's loss, and the same weighted by its gain: ``source``
+        against its aligned ``target``, with the padded rollout steps the mask
+        ``y`` marks left out.
 
         Validation computes its loss here too, so a model is scored on its
         validation data exactly as it was trained.
@@ -217,15 +281,53 @@ class MinimizerModel(keras.Model):
         valid = _rollout_mask(term, target, y)
         if valid is not None:
             target = keras.ops.where(valid, target, keras.ops.full_like(target, np.nan))
+        weighs_values = isinstance(term.gain, np.ndarray)
+        given = term.loss.loss if term.masked else term.loss
+        by_value = weighs_values and _compares_values(given)
         try:
-            loss = term.loss(target, source)
+            if not weighs_values:
+                loss = term.loss(target, source)
+            else:
+                # Unreduced, for the gain to weigh its values.
+                unreduced = (
+                    term.loss.call
+                    if isinstance(term.loss, keras.losses.Loss)
+                    else term.loss
+                )
+                loss = (
+                    unreduced(target[..., None], source[..., None])
+                    if by_value
+                    else unreduced(target, source)
+                )
         except Exception as error:  # of the backend, or of the function itself
             raise _loss_error(term.name, term.loss, f"fails: {error}") from error
         if loss is None:
             raise _loss_error(term.name, term.loss, "returns None")
-        # A loss function returns one value per sample, a Loss instance the
-        # reduced value: the mean is how compile() reduces either.
-        return keras.ops.mean(loss)
+        if not weighs_values:
+            # A loss function returns one value per sample, a Loss instance the
+            # reduced value: the mean is how compile() reduces either.
+            loss = keras.ops.mean(loss)
+            return loss, loss if term.gain == 1.0 else loss * term.gain
+
+        gain = keras.ops.convert_to_tensor(term.gain, dtype=loss.dtype)
+        if by_value:
+            weighted = keras.ops.mean(loss * gain, axis=-1)
+            loss = keras.ops.mean(loss, axis=-1)
+        else:
+            if len(loss.shape) != len(source.shape) - 1:
+                raise ValueError(
+                    f"Minimizer {term.name!r}: its gain is an array, so its loss "
+                    f"{_loss_name(given)!r} returns a value for each sample and "
+                    f"step, a tensor of {len(source.shape) - 1} axes, got "
+                    f"{len(loss.shape)}. Average it over the last axis only, "
+                    "axis=-1."
+                )
+            # The same along the last axis, which the loss has averaged.
+            weighted = loss * gain[..., 0]
+        # Reduced as the loss reduces itself.
+        summed = getattr(term.loss, "reduction", None) == "sum"
+        reduce = keras.ops.sum if summed else keras.ops.mean
+        return reduce(loss), reduce(weighted)
 
     def compute_loss(
         self, x=None, y=None, y_pred=None, sample_weight=None, training=True
@@ -245,13 +347,12 @@ class MinimizerModel(keras.Model):
                 )
             source = y_pred[term.source]
             target = self._align_target(term, y_pred[term.target], source)
-            value = self._term_loss(term, source, target, y)
+            value, weighted = self._term_loss(term, source, target, y)
             # Logged unweighted by the gain, as Keras logs a per-output loss
             # under loss_weights; only the total the optimizer sees is weighted.
             # Each batch weighs as many samples as it holds, as in Keras's own
             # loss: a short last batch would otherwise count as a full one.
             term.tracker.update_state(value, sample_weight=keras.ops.shape(source)[0])
-            weighted = value if term.gain == 1.0 else value * term.gain
             total = weighted if total is None else total + weighted
         if self.losses:
             total = total + keras.ops.sum(self.losses)
@@ -658,8 +759,8 @@ class Minimizer:
         target is a :class:`~nnodely.Constant`.
     loss : keras.losses.Loss or callable
         The loss function.
-    gain : float
-        The weight of its loss in the total loss.
+    gain : float or numpy.ndarray
+        The weight of its loss in the total loss, or of each value of it.
     model : Modely
         The model it belongs to.
 
@@ -722,11 +823,11 @@ class Minimizer:
         self._model._set_minimizer(self._minimizer, "loss", value)
 
     @property
-    def gain(self) -> float:
+    def gain(self) -> float | np.ndarray:
         return self._minimizer["gain"]
 
     @gain.setter
-    def gain(self, value: float) -> None:
+    def gain(self, value: float | list | tuple | np.ndarray) -> None:
         self._model._set_minimizer(self._minimizer, "gain", value)
 
     @property
@@ -749,7 +850,7 @@ class Minimizer:
             source=self.source,
             target=_target_label(self.target),
             loss=_loss_name(self.loss),
-            gain=self.gain,
+            gain=_gain_label(self.gain),
             model=self._model,
         )
 
@@ -839,7 +940,7 @@ class Minimizers(Table):
                 m.source.name,
                 str(_target_label(m.target)),
                 _loss_name(m.loss),
-                str(m.gain),
+                _gain_label(m.gain),
             )
             for m in self
         ]

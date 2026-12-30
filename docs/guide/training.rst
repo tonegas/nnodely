@@ -81,6 +81,11 @@ The **loss** is anything Keras accepts:
 ``gain`` weighs an objective in the total loss: ``gain=0.5`` gives it half
 the importance. The loss it logs stays unweighted.
 
+An array of gains weighs each value of the source by itself. It broadcasts to
+the shape of a sample, ``(*seq, tw, *dim)``: on a window of 3 steps of one
+feature, ``gain=[[1.0], [0.5], [0.1]]`` weighs the first step most, and on 2
+features ``gain=[1.0, 0.01]`` weighs the first one most.
+
 Step 3: training
 ----------------
 
