@@ -133,6 +133,19 @@ def _rollout_mask(term, target, y):
     return outer_view(keras.ops.cast(y, "bool"), len(target.shape))
 
 
+def _loss_error(term, what: str) -> ValueError:
+    """The error of a minimizer whose loss cannot be computed. Checked where
+    the loss is called: tried earlier on other tensors, a loss that works
+    could be refused."""
+    loss = term.loss.loss if term.masked else term.loss
+    return ValueError(
+        f"Minimizer {term.name!r}: its loss {_loss_name(loss)!r} "
+        f"{what.splitlines()[0].rstrip('.')}. A loss of your own is a function "
+        "loss(y_true, y_pred) that computes with keras.ops, not with NumPy, and "
+        "returns a value per sample."
+    )
+
+
 class _MinimizerTerms:
     """Plain holder, so Keras does not track the terms as model state.
 
@@ -205,9 +218,15 @@ class MinimizerModel(keras.Model):
         valid = _rollout_mask(term, target, y)
         if valid is not None:
             target = keras.ops.where(valid, target, keras.ops.full_like(target, np.nan))
+        try:
+            loss = term.loss(target, source)
+        except Exception as error:  # of the backend, or of the function itself
+            raise _loss_error(term, f"fails: {error}") from error
+        if loss is None:
+            raise _loss_error(term, "returns None")
         # A loss function returns one value per sample, a Loss instance the
         # reduced value: the mean is how compile() reduces either.
-        return keras.ops.mean(term.loss(target, source))
+        return keras.ops.mean(loss)
 
     def compute_loss(
         self, x=None, y=None, y_pred=None, sample_weight=None, training=True

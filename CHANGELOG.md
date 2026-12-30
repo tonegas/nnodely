@@ -221,7 +221,8 @@ All notable changes to nnodely are recorded here. The format follows
   error of nnodely that says how to fix them: a model called on arrays of
   objects or text, or on batches of different sizes; a `DataLoader` made for a
   model with other windows, made without a model, reading an empty CSV or
-  indexed by something else than a number; `val_data` that is no
+  indexed by something else than a number; a loss function that uses NumPy,
+  takes other arguments or returns nothing; `val_data` that is no
   `DataLoader`; an optimizer given as a class; an `Output` of something else
   than a stream; `inputs` or `outputs` that are not a list; an `initializer`
   of a `Parameter` that Keras does not know, refused at the declaration and no

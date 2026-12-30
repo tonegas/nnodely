@@ -1594,7 +1594,8 @@ class Modely:
             The loss function: a Keras loss name (``"mse"``, ``"mae"``,
             ``"huber"``, ``"log_cosh"``, ...), a serialized Keras loss, a
             ``keras.losses.Loss`` instance, or a function
-            ``loss(y_true, y_pred)``.
+            ``loss(y_true, y_pred)`` that computes with ``keras.ops`` and
+            returns a value per sample.
         gain : float, default 1.0
             The weight of the objective in the total loss, a finite number not
             below zero. ``0.5`` halves its importance, ``2.0`` doubles it. Its
@@ -2578,7 +2579,8 @@ class Modely:
             ("Validation dataset is empty"). If the data lacks an Input the
             model reads ("which the data does not hold"), or holds it with
             another shape ("Make the DataLoader for this model"). If an Input
-            or an output was renamed after the build ("build it again").
+            or an output was renamed after the build ("build it again"). If
+            the loss of an objective cannot be computed ("its loss").
         TypeError
             If ``val_data`` is not a :class:`DataLoader`.
 
@@ -2780,7 +2782,9 @@ class Modely:
             DataLoader for this model"). If the optimizer name is unknown
             ("The supported optimizers are"), or ``optimizer_kwargs`` holds
             ``"learning_rate"``. If early stopping monitors a quantity
-            training does not log ("which training does not log").
+            training does not log ("which training does not log"). If the
+            loss of an objective cannot be computed, a function that uses
+            NumPy for one ("Minimizer 'fit': its loss").
         TypeError
             If ``train_data`` or ``val_data`` is not a :class:`DataLoader`,
             ``epochs`` or ``batch_size`` not an integer, ``lr`` not a number,

@@ -162,3 +162,34 @@ def test_a_second_target_of_the_name_of_another_says_to_use_the_same_input():
     with pytest.raises(ValueError, match="another Input of the name.*the same Input"):
         model.minimize("second", z, Input("t", tw=1))
     model.minimize("second", z, reference)
+
+
+def _numpy_loss(y_true, y_pred):
+    return np.mean((np.asarray(y_true) - np.asarray(y_pred)) ** 2)
+
+
+def _one_argument_loss(y_true):
+    return y_true
+
+
+def _no_value_loss(y_true, y_pred):
+    keras.ops.mean(y_true - y_pred)
+
+
+@pytest.mark.parametrize(
+    "loss, what",
+    [
+        (_numpy_loss, "'_numpy_loss' fails: "),
+        (_one_argument_loss, "'_one_argument_loss' fails: .*takes 1 positional"),
+        (_no_value_loss, "'_no_value_loss' returns None"),
+    ],
+)
+def test_a_loss_that_cannot_be_computed_names_its_minimizer(loss, what):
+    x = Input("x", tw=2)
+    y = Output("y", Fir()(x))
+    model = Modely("model", inputs=[x], outputs=[y]).minimize("fit", y, 0.0, loss=loss)
+    data = DataLoader(model.build(), source={"x": np.arange(9.0)})
+    with pytest.raises(
+        ValueError, match=f"Minimizer 'fit': its loss {what}.*keras.ops"
+    ):
+        model.train(data, epochs=1, verbose=False)
