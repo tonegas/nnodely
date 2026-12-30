@@ -4,6 +4,8 @@ import math
 import keras
 from typing import Any, Callable, Collection, cast
 
+from nnodely.core.checks import _shown
+
 _SUPPORTED_OPTIMIZERS = {
     "sgd",
     "rmsprop",
@@ -174,7 +176,11 @@ def _resolve_optimizer(
     try:
         resolved = keras.optimizers.get(optimizer)
     except Exception as exc:
-        raise ValueError("Invalid Keras optimizer configuration or instance.") from exc
+        raise ValueError(
+            "optimizer is the name of a Keras optimizer, such as 'adam', an "
+            "instance, keras.optimizers.Adam(1e-3), or its serialized "
+            f"configuration, got {_shown(optimizer)}."
+        ) from exc
 
     if not isinstance(resolved, keras.optimizers.Optimizer):
         raise TypeError(

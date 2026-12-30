@@ -17,7 +17,7 @@ from typing import (
 import numpy as np
 import pandas as pd
 
-from nnodely.core.checks import _checked_bool, _checked_int
+from nnodely.core.checks import _checked_bool, _checked_int, _is_int, _shown
 from nnodely.core.shape import OUTER_AXIS, slice_axis
 from nnodely.core.stream import _object_repr
 from nnodely.layers.input import Input, _seq_cell, _tw_cell
@@ -70,6 +70,21 @@ class OnShort(StrEnum):
 
     ERROR = "error"
     SKIP = "skip"
+
+
+def _no_header_hint(df: pd.DataFrame) -> str:
+    """How to read a CSV whose first row, taken as its header, holds numbers:
+    empty if it holds none."""
+    for column in df.columns:
+        try:
+            float(column if isinstance(column, str) else "")
+        except ValueError:
+            continue
+        return (
+            f"Its header holds the number {column!r}: if the file has no header, "
+            "give header=None and the index of each column, format={'x': 0}."
+        )
+    return ""
 
 
 class DataLoader:
@@ -169,18 +184,20 @@ class DataLoader:
     Raises
     ------
     ValueError
-        If the model is not built ("is not built"), if ``step`` is below 1
-        or is given with ``seq_length="full"`` or ``windowed=True``, or if
+        If the model is not built ("is not built"), if a CSV file is empty
+        ("is empty"), if ``step`` is below 1 or is given with ``seq_length="full"`` or ``windowed=True``, or if
         ``seq_length`` is given with ``windowed=True``. When the data does
         not fit the model: a required input is missing ("is missing
         required"), the signals have different lengths ("not aligned in
-        length"), an Input has another number of features ("values per
-        timestep"), a simulation is too short ("has only n samples"), or a
-        dynamic sequence has no ``seq_length`` ("undefined sequence
-        length").
+        length"), an Input holds text ("cannot be read as numbers") or has
+        another number of features ("values per timestep"), a simulation is
+        too short ("has only n samples"), or a dynamic sequence has no
+        ``seq_length`` ("undefined sequence length").
     TypeError
         If ``source`` holds something else than dicts, DataFrames or paths
-        ("Unsupported source"), if ``windowed=True`` is given a DataFrame,
+        ("Unsupported source"), if an Input reads dates or durations
+        ("reads dates"), if ``model`` is not a :class:`Modely`, if
+        ``format`` is not a dict, if ``windowed=True`` is given a DataFrame,
         if ``windowed`` is not ``True`` or ``False``, or if ``step`` is not
         an integer.
     FileNotFoundError
@@ -188,7 +205,16 @@ class DataLoader:
         ``csv_glob``.
     KeyError
         If a key is an Input the model does not read ("does not read the
-        Input").
+        Input"), or if a key of ``format`` names none ("has no Input
+        named") while an Input of the model is missing from ``format``.
+
+    Warns
+    -----
+    UserWarning
+        If an Input holds n/a values, kept as NaN ("n/a values"). If columns
+        are read by index and the header of a CSV file holds numbers: without
+        ``header=None`` the first sample is lost ("the first row is no
+        sample").
 
     See Also
     --------
@@ -444,6 +470,11 @@ class DataLoader:
         on_short: OnShort | str = OnShort.ERROR,
         windowed: bool = False,
     ):
+        if not hasattr(model, "_train_inputs"):
+            raise TypeError(
+                "DataLoader: model is the Modely the data is made for, got "
+                f"{_shown(model)}."
+            )
         _checked_int("", "step", step, minimum=1)
         if seq_length == "full" and step > 1:
             raise ValueError(
@@ -489,7 +520,17 @@ class DataLoader:
         self._nodes = list(model._train_inputs)
         if not self._nodes:
             raise ValueError("Could not infer any inputs from model.inputs")
+        if format is not None and not isinstance(format, Mapping):
+            raise TypeError(
+                "DataLoader: format is a dict from Inputs to columns, such as "
+                f"{{'{self._nodes[0].name}': 'column'}}, got {type(format).__name__}."
+            )
         self._format = self._by_node(format or {})
+        # One format can describe a file several models read: a key of no
+        # Input is a mistake only if an Input is left to the default column.
+        if any(node not in self._format for node in self._nodes):
+            for key in format or {}:
+                model._input_of(key)  # refuses a name no Input carries
         self._input_specs = {node: [node.past, node.future] for node in self._nodes}
 
         # Number of CSV files the dataset was assembled from; None when the
@@ -609,6 +650,11 @@ class DataLoader:
         return self._dataset[node.name]
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
+        if not _is_int(idx):
+            raise TypeError(
+                f"A DataLoader is indexed by the number of a sample, got "
+                f"{_shown(idx)}. For several samples, call get_samples(n, start)."
+            )
         if idx < 0 or idx >= self._num_steps:
             raise IndexError(f"idx out of range: {idx} (len={self._num_steps})")
         return {k: v[idx] for k, v in self._dataset.items()}
@@ -825,16 +871,22 @@ class DataLoader:
             else:
                 files = [path]
             self._num_files = len(files)
-            return [
-                (
-                    file.name,
-                    self._read_frame(
-                        pd.read_csv(file, sep=self._delimiter, header=self._header),  # type: ignore
-                        file.name,
-                    ),
-                )
-                for file in files
-            ]
+            read, hint = [], ""
+            for file in files:
+                df = self._read_csv(file)
+                read.append((file.name, self._read_frame(df, file.name)))
+                if not hint and (found := _no_header_hint(df)):
+                    hint = f"'{file.name}': the first row is no sample. {found}"
+            # Columns read by name are in the header: only an index can hide
+            # a first sample taken as the header.
+            if hint and any(
+                isinstance(column, (int, np.integer))
+                for node in self._nodes
+                for column in self._columns(node)
+            ):
+                # Raised from the DataLoader(...) call: __init__ -> read -> here.
+                warnings.warn(hint, UserWarning, stacklevel=3)
+            return read
 
         items = source if isinstance(source, (list, tuple)) else [source]
         simulations = []
@@ -850,6 +902,12 @@ class DataLoader:
                     "expected a dict, a DataFrame or a path."
                 )
         return simulations
+
+    def _read_csv(self, file: Path) -> pd.DataFrame:
+        try:
+            return pd.read_csv(file, sep=self._delimiter, header=self._header)  # type: ignore
+        except pd.errors.EmptyDataError:
+            raise ValueError(f"'{file.name}' is empty.") from None
 
     def _columns(self, node) -> list:
         """Columns feeding an input: one per feature, in declaration order."""
@@ -879,7 +937,8 @@ class DataLoader:
                 missing.extend(absent)
         if missing:
             raise ValueError(
-                f"'{label}' is missing required columns or indices: {missing}"
+                f"'{label}' is missing required columns or indices: {missing}. "
+                f"{_no_header_hint(df)}".rstrip()
             )
 
         data = {}
@@ -889,11 +948,13 @@ class DataLoader:
                 continue
             values = np.stack(
                 [
-                    (
+                    self._as_numbers(
+                        node.name,
                         df.iloc[:, column]  # type: ignore
                         if isinstance(column, (int, np.integer))
-                        else df[column]
-                    ).to_numpy(dtype=self._dtype)
+                        else df[column],
+                        label,
+                    )
                     for column in self._columns(node)
                 ],
                 axis=-1,
@@ -917,8 +978,6 @@ class DataLoader:
     def _read_mapping(self, mapping: dict, label: str) -> Dict[Any, np.ndarray]:
         data = {}
         for node, values in self._given_inputs(mapping, label).items():
-            if isinstance(values, (pd.Series, pd.DataFrame)):
-                values = values.to_numpy(dtype=self._dtype)
             data[node] = self._as_samples(node, values, label)
 
         lengths = {node.name: values.shape[0] for node, values in data.items()}
@@ -935,10 +994,34 @@ class DataLoader:
             for node in self._input_specs
         }
 
+    def _as_numbers(self, name: str, values: Any, label: str) -> np.ndarray:
+        """The ``values`` of an input as an array of the type of the loader.
+        Dates and durations are refused: NumPy and pandas read them as counts
+        of days or of nanoseconds."""
+        if isinstance(values, pd.DataFrame):
+            kinds = {dtype.kind for dtype in values.dtypes}
+        else:
+            kinds = {getattr(getattr(values, "dtype", None), "kind", None)}
+        if kinds & {"M", "m"}:
+            raise TypeError(
+                f"Input '{name}' in '{label}' reads dates or durations, not "
+                "numbers. Convert them first, such as to the seconds since the "
+                "first: (dates - dates.iloc[0]).dt.total_seconds()."
+            )
+        try:
+            if isinstance(values, (pd.Series, pd.DataFrame)):
+                return values.to_numpy(dtype=self._dtype)
+            return np.asarray(values, dtype=self._dtype)
+        except ValueError as error:
+            raise ValueError(
+                f"Input '{name}' in '{label}' cannot be read as numbers: {error}. "
+                "Give it a column or an array of numbers, or correct the values."
+            ) from error
+
     def _as_samples(self, node, values: Any, label: str) -> np.ndarray:
         """Check the feature count against dim and lay the input out as [samples, *dim]."""
         name = node.name
-        values = np.asarray(values, dtype=self._dtype)
+        values = self._as_numbers(name, values, label)
         if values.ndim == 0:
             raise ValueError(f"Input '{name}' must be at least 1D, got scalar")
 
@@ -983,7 +1066,9 @@ class DataLoader:
             # Raised from the DataLoader(...) call: __init__ -> read -> read
             # one simulation -> check one input -> here.
             warnings.warn(
-                f"'{label}': input '{name}' has {missing} n/a values, kept as NaN.",
+                f"'{label}': input '{name}' has {missing} n/a values, kept as "
+                "NaN: a minimizer that reads one gives a NaN loss. Fill them "
+                "before training.",
                 UserWarning,
                 stacklevel=6,
             )
@@ -1085,7 +1170,7 @@ class DataLoader:
         """Check an already windowed input against the layout of its tensor."""
         name = node.name
         try:
-            values = np.asarray(values, dtype=self._dtype)
+            np.asarray(values)
         except ValueError as error:
             raise ValueError(
                 f"Input '{name}' in '{label}' cannot be read as one array: {error}. "
@@ -1093,6 +1178,7 @@ class DataLoader:
                 "different rollout lengths go in simulations of their own, a list "
                 "of dicts, which the loader pads and masks."
             ) from error
+        values = self._as_numbers(name, values, label)
         shape = self._windowed_shape(node, values.shape)
         if shape is None:
             raise ValueError(

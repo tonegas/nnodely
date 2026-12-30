@@ -269,7 +269,8 @@ class KerasFunction(Layer):
         if not isinstance(function, keras.layers.Layer):
             raise TypeError(
                 "KerasFunction: function is a keras.layers.Layer subclass or "
-                f"instance, got {function!r}."
+                f"instance, got {function!r}. Write a Python function as the "
+                "call method of one."
             )
         # Known to Keras by the name it is saved under, so a load finds it.
         keras.saving.get_custom_objects()[

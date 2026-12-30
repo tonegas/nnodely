@@ -359,9 +359,9 @@ def test_a_loop_inlined_from_a_called_model_reads_the_streams_the_call_binds(
 
 
 def test_export_html_escapes_the_names_it_shows(tmp_path):
-    # Once inserted raw: a name could close the page's <script>, or run its own.
+    # Once inserted raw: a name could open a tag of its own in the page.
     x = Input("escaped_x", tw=2)
-    out = Output("o</script><script>alert(2)//", Fir(features=1)([x]))
+    out = Output("o<script>alert(2)", Fir(features=1)([x]))
     model = Modely("<img src=x onerror=alert(1)>", inputs=[x], outputs=[out]).build()
 
     model.export_html(tmp_path, filename="escaped")
@@ -369,8 +369,8 @@ def test_export_html_escapes_the_names_it_shows(tmp_path):
 
     assert "<img src=x" not in page
     assert "&lt;img src=x onerror=alert(1)&gt;" in page
-    assert "</script><script>alert(2)" not in page
-    assert "o\\u003c/script\\u003e\\u003cscript\\u003ealert(2)//" in page
+    assert "<script>alert(2)" not in page
+    assert "o\\u003cscript\\u003ealert(2)" in page
 
 
 def test_export_html_loads_a_pinned_vis_network(tmp_path):
@@ -661,22 +661,21 @@ def _pages(model, tmp_path):
     return standard, flattened
 
 
-def test_a_name_like_a_path_does_not_hide_a_node(tmp_path):
-    # Once, a node of the graph named like the id of a spliced body node
-    # ("block/x") took its id and vanished from the flattened page.
+def test_a_node_named_like_one_of_a_block_is_not_hidden(tmp_path):
+    # Once, a node of the graph with the id of a spliced body node took its
+    # place and vanished from the flattened page.
     x = Input("path_x", tw=1)
     block = Modely("path_block", inputs=[x], outputs=[Output("path_y", x * 2.0)])
     u = Input("path_u", tw=1)
     named = u * 3.0
-    named.name = "path_block/path_x"
+    named.name = "path_x"
     model = Modely(
         "path_model", inputs=[u], outputs=[Output("p", block([u])), Output("q", named)]
     )
 
     _, flattened = _pages(model, tmp_path)
     labels = [node["label"] for node in _graph(flattened)[0]]
-    assert "path_block/path_x" in labels
-    assert "path_x" in labels
+    assert labels.count("path_x") == 2
     _assert_no_dangling(flattened)
 
 

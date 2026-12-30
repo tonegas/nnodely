@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any, cast
 import keras
 import numpy as np
 
-from nnodely.core.checks import _checked_float, _checked_name, _refuse
+from nnodely.core.checks import _checked_float, _refuse
 from nnodely.core.dag import _free_name, _next_name
 from nnodely.core.layer import Identity, Layer
 from nnodely.core.modely import Modely
-from nnodely.core.stream import Stream, _object_repr
+from nnodely.core.stream import Node, Stream, _object_repr
 from nnodely.layers.activations import (
     ELU,
     GELU,
@@ -443,6 +443,8 @@ class EquationLearner:
     .. versionadded:: 2.0
     """
 
+    name = Node.name  # checked as the name of a layer, on renaming too
+
     def __init__(
         self,
         functions: list,
@@ -458,11 +460,7 @@ class EquationLearner:
             if linear is not None and not isinstance(linear, Linear):
                 _refuse(TypeError, "EquationLearner", label, "a Linear or None", linear)
 
-        self.name = (
-            _next_name("EquationLearner")
-            if name is None
-            else _checked_name("EquationLearner", name)
-        )
+        self.name = _next_name("EquationLearner") if name is None else name
         self._functions = list(functions)
         self._function_specs = [_resolve_function(function) for function in functions]
         self._n_arguments = sum(spec.arity for spec in self._function_specs)

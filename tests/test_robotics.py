@@ -594,6 +594,9 @@ def test_the_prior_keeps_the_parameters_the_data_do_not_see_at_the_urdf():
 def test_robot_refuses_what_it_cannot_model():
     with pytest.raises(ValueError, match="only fixed bases"):
         RobotDef.from_urdf(PLANAR.replace('type="fixed"', 'type="floating"'))
+    # Once a revolute joint, whatever the type.
+    with pytest.raises(ValueError, match="has the type 'prismtic', which is none"):
+        RobotDef.from_urdf(PLANAR.replace('type="fixed"', 'type="prismtic"'))
     with pytest.raises(ValueError, match=r"root links \['base', 'floor'\]. Join"):
         RobotDef.from_urdf(
             PLANAR.replace(

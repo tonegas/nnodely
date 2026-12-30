@@ -610,6 +610,7 @@ def test_fuzzify_rejects_centers_it_cannot_use():
 
 
 @pytest.mark.slow
+@pytest.mark.filterwarnings("ignore:The model does not have any trainable weights")
 def test_fuzzify_centers_follow_the_gradient():
     # x - c on two trainable centers, against x - c on 1 and 3: the mean
     # squared error is ((c0 - 1)^2 + (c1 - 3)^2) / 2 whatever x, so an SGD

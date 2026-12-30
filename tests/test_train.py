@@ -1391,3 +1391,27 @@ def test_train_refuses_arguments_it_cannot_use():
     # the two names live together.
     model.minimize("val_args_fit", out, y)
     assert [m.name for m in model.minimizers][-1] == "val_args_fit"
+
+
+@pytest.mark.parametrize("cause", ["learning rate", "data"])
+def test_a_training_that_diverges_stops_and_puts_the_weights_back(cause):
+    x, t = Input("x", tw=2), Input("t", tw=1)
+    y = Output("y", Fir(kernel=[[0.5], [0.5]], bias=False)(x))
+    model = Modely("model", inputs=[x], outputs=[y]).minimize("fit", y, t).build()
+    signal = 10 * np.sin(np.arange(100.0))
+    good = DataLoader(model, source={"x": signal, "t": signal})
+    bad, lr = good, 10.0
+    if cause == "data":
+        signal[50], lr = np.nan, 1e-4
+        with pytest.warns(UserWarning, match="n/a values"):
+            bad = DataLoader(model, source={"x": signal, "t": signal})
+    assert model._keras_model is not None
+    before = model._keras_model.get_weights()
+
+    options: dict[str, Any] = dict(batch_size=10, optimizer="sgd", verbose=False)
+    with pytest.raises(RuntimeError, match="diverged at epoch 1, .*n/a values"):
+        model.train(bad, epochs=50, lr=lr, **options)
+    np.testing.assert_array_equal(model._keras_model.get_weights(), before)
+
+    losses = model.train(good, epochs=2, lr=1e-4, **options).losses["loss"]
+    assert np.isfinite(losses).all()

@@ -7,7 +7,7 @@ import keras
 import numpy as np
 from typing import Any
 
-from nnodely.core.checks import _checked_name, _is_number, _refuse
+from nnodely.core.checks import _is_number, _refuse
 from nnodely.core.shape import Shape
 from nnodely.core.stream import Stream, _object_repr
 from nnodely.core.dag import _free_name, _next_name
@@ -202,8 +202,6 @@ class Layer(Stream, metaclass=_LayerType):
 
     def __init__(self, name=None, tw=None, dim=None, seq=None, weights=None, **kwargs):
         owner = type(self).__name__
-        if name is not None:
-            _checked_name(owner, name)
         for label, setting in (weights or {}).items():
             _check_weight(owner, label, setting)
         self._properties = dict(kwargs)

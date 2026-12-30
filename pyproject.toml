@@ -108,6 +108,15 @@ markers = [
   "slow: marks tests that perform longer-running training or application workflows",
   "extended: skipped on pull requests to develop; other fast tests cover the code it runs",
 ]
+filterwarnings = [
+  # Of Keras, TensorFlow, gast, PyTorch and jax2onnx, not of nnodely.
+  "ignore:__array__ implementation doesn.t accept a copy keyword:DeprecationWarning:keras",
+  "ignore:.*got an unexpected keyword argument .___pyct_anno:DeprecationWarning:gast",
+  "ignore:In the future .np.object. will be defined:FutureWarning:keras",
+  "ignore:.isinstance.treespec, LeafSpec.. is deprecated:FutureWarning",
+  "ignore:.torch.jit.script_method. is deprecated:DeprecationWarning:torch",
+  "ignore:The delegation of int.. to __trunc__ is deprecated:DeprecationWarning:jax2onnx",
+]
 
 [tool.coverage.run]
 # The import-time code of nnodely is tested in subprocesses (test_packaging).

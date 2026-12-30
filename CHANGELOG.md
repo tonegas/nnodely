@@ -95,6 +95,15 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Changed
 
+- **Every name follows one rule, on creation and on renaming**: a non-empty
+  string without `/` or `\`. Any other raises `TypeError` or `ValueError` at
+  once, also for `x.name = "a/b"`, the name of a `Modely`, an `Output` or a
+  minimizer. Such a name failed later with an error of Keras or TensorFlow, or
+  worked for some objects and backends only. A model saved with one no longer
+  loads: rename the object with the version that saved it, and save again.
+- **A model called on NumPy arrays that are not `float32` says so** with a
+  warning, unless they are `float64`, the default of NumPy. The values are
+  converted as before.
 - **`NNODELY_AI_GUIDE.md`**, the reference for AI coding assistants, moved
   from the root of the repository into the package, `src/nnodely/`: it is
   installed with nnodely, next to its code. The README shows how to find it.
@@ -177,6 +186,17 @@ All notable changes to nnodely are recorded here. The format follows
   version.** `Modely.load` refuses a file of another version, those of
   nnodely 2.0 included, with a `ValueError`: declare the model again and
   save it.
+- **A training that diverges stops with an error.** `Modely.train` ran every
+  epoch on a loss that is infinite or nan, and left the weights at nan. It now
+  stops at the first such batch, puts the weights back to their values before
+  the training, and raises a `RuntimeError`. A training on data that holds n/a
+  values ends the same way.
+- **A loss function that depends neither on what the model computes nor on
+  its weights is refused** by `Modely.build`, with the same `ValueError` on
+  every backend: training could not change the model.
+- **A model called on arrays asks for the same number of samples in every
+  input.** An input of one sample was repeated for the others, which hid a
+  batch given by mistake. Repeat the value with `np.repeat(value, n, axis=0)`.
 
 ### Removed
 
@@ -192,6 +212,27 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Fixed
 
+- **Mistakes that gave a wrong result without a word now raise**:
+  - a URDF joint of an unknown type, such as `prismtic`, was a revolute joint;
+  - a key of the `format` of a `DataLoader` that names no Input was ignored,
+    and an Input missing from `format` read the column of its own name;
+  - dates and durations in the data were read as counts of nanoseconds or of
+    days: convert them to numbers first.
+- **Text among the numbers of a `DataLoader`** raises an error that names the
+  Input and the file, no longer one of pandas or NumPy.
+- **A CSV without a header** read without `header=None` lost its first sample
+  without a word when its columns are given by index: a warning now says so.
+  With the columns missing, the error says to give `header=None`.
+- **Mistakes that Keras, a backend, NumPy or Python answered** now raise an
+  error of nnodely that says how to fix them: a model called on arrays of
+  objects or text, or on batches of different sizes; a `DataLoader` made for a
+  model with other windows, made without a model, reading an empty CSV or
+  indexed by something else than a number; a loss function that uses NumPy,
+  takes other arguments or returns nothing; `val_data` that is no
+  `DataLoader`; an optimizer given as a class; an `Output` of something else
+  than a stream; `inputs` or `outputs` that are not a list; an `initializer`
+  of a `Parameter` that Keras does not know, refused at the declaration and no
+  longer at the build; a malformed URDF; and a layer of a robot given something else than a `Robot`.
 - **An array on the left of a stream**, `k * x` or `k + x` with `k` a NumPy
   array, gave a NumPy array of streams, each `x` times one value of `k`.
   NumPy now leaves the operation to the stream, which gives the layer, as
@@ -219,6 +260,8 @@ All notable changes to nnodely are recorded here. The format follows
   asked to implement `output_shape()`, `PReLU(shared_axes=5)` raised an
   `IndexError`, `EquationLearner(linear_in=Sigmoid())` an `AttributeError`,
   and a `LocalModel` factory returning no layer failed when called.
+- **`Modely.save`** hid the warnings of the models it builds to write their
+  weights, and nothing showed them again. They are now shown.
 
 ## [2.0.0]
 

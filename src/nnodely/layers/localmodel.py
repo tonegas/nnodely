@@ -7,12 +7,12 @@ from typing import Any, TypeGuard
 import keras
 import numpy as np
 
-from nnodely.core.checks import _checked_bool, _checked_name, _refuse
+from nnodely.core.checks import _checked_bool, _refuse
 from nnodely.core.dag import _undeclared_inputs, _next_name
 from nnodely.core.layer import Identity, Layer, _refuse_uncalled
 from nnodely.core.modely import Modely
 from nnodely.core.shape import Shape, slice_axis
-from nnodely.core.stream import Stream, _object_repr
+from nnodely.core.stream import Node, Stream, _object_repr
 from nnodely.layers.activations import (
     ELU,
     GELU,
@@ -494,6 +494,8 @@ class LocalModel:
     .. versionadded:: 2.0
     """
 
+    name = Node.name  # checked as the name of a layer, on renaming too
+
     def __init__(
         self,
         input_function: Layer | Callable[..., Any] | None = None,
@@ -518,11 +520,7 @@ class LocalModel:
         self._input_function = input_function
         self._output_function = output_function
         self._vectorized = _checked_bool("LocalModel", "vectorized", vectorized)
-        self.name = (
-            _next_name("LocalModel")
-            if name is None
-            else _checked_name("LocalModel", name)
-        )
+        self.name = _next_name("LocalModel") if name is None else name
         # The layers made for the cells, kept so every call of this LocalModel
         # applies the same ones, and so shares their weights.
         self._cells: dict[tuple[str, int], Callable] = {}

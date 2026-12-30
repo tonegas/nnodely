@@ -12,13 +12,12 @@ import numpy as np
 from nnodely.core.checks import (
     _checked_float,
     _checked_int,
-    _checked_name,
     _is_number,
     _refuse,
 )
 from nnodely.core.layer import Layer
 from nnodely.core.shape import expand_to_rank, slice_axis
-from nnodely.core.stream import Stream, _object_repr
+from nnodely.core.stream import Node, Stream, _object_repr
 from nnodely.layers.input import (
     Input,
     _check_history,
@@ -983,6 +982,8 @@ class Integrate:
        method are removed.
     """
 
+    name = Node.name  # checked as the name of a layer, on renaming too
+
     def __init__(
         self,
         dt: float | Stream = 1.0,
@@ -1049,11 +1050,7 @@ class Integrate:
             )
         self._state = state
         self._hidden = hidden
-        self.name = (
-            _next_name("Integrate")
-            if name is None
-            else _checked_name("Integrate", name)
-        )
+        self.name = _next_name("Integrate") if name is None else name
         self._calls = 0
 
     def __repr__(self) -> str:

@@ -3,6 +3,7 @@ from conftest import CONVERGED, to_numpy
 import os
 import warnings
 import numpy as np
+import pandas as pd
 import pytest
 from nnodely import SeqSelect, TimeRange, TimeSelect
 
@@ -638,8 +639,6 @@ def _samples_model():
 
 
 def _raw(name):
-    import pandas as pd
-
     return pd.read_csv(os.path.join(_SAMPLES_DIR, name))
 
 
@@ -782,6 +781,47 @@ def test_csv_header_can_follow_a_title_line(tmp_path):
     assert _column_values(data, "csv_y") == [10.0, 20.0]
 
 
+def test_one_format_describes_a_file_for_several_models():
+    frame = pd.DataFrame({"a": np.arange(4.0), "b": np.arange(4.0)})
+    shared = {"csv_x": "a", "csv_y": "b", "of_another_model": "c"}
+    loader = DataLoader(_csv_model(), source=frame, format=shared)
+    assert len(loader) > 0
+
+
+def test_a_format_key_that_names_no_input_is_refused():
+    # Once ignored: the input read the column of its own name.
+    frame = pd.DataFrame({"csv_x": [1.0], "csv_y": [2.0], "z": [3.0]})
+    with pytest.raises(KeyError, match="has no Input named 'csv_xx'"):
+        DataLoader(_csv_model(), source=frame, format={"csv_xx": "z"})
+    with pytest.raises(TypeError, match="format is a dict .*, got list"):
+        DataLoader(_csv_model(), source=frame, format=["csv_x"])  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+@pytest.mark.parametrize("zone", [None, "UTC"])
+def test_dates_are_refused_rather_than_read_as_nanoseconds(as_dict, zone):
+    dates = pd.Series(pd.date_range("2024-01-01", periods=3, tz=zone))
+    frame = pd.DataFrame({"csv_x": dates, "csv_y": [1.0, 2.0, 3.0]})
+    source = dict(frame) if as_dict else frame
+    with pytest.raises(TypeError, match="'csv_x' in 'simulation 0' reads dates"):
+        DataLoader(_csv_model(), source=source)
+    with pytest.raises(TypeError, match="reads dates or durations"):
+        DataLoader(
+            _csv_model(), source={"csv_x": dates.diff().to_numpy(), "csv_y": [1.0] * 3}
+        )
+    # As the message says to.
+    source["csv_x"] = (dates - dates.iloc[0]).dt.total_seconds()
+    data = DataLoader(_csv_model(), source=source)
+    assert _column_values(data, "csv_x") == [0.0, 86400.0, 172800.0]
+
+
+def test_text_among_the_numbers_names_the_input():
+    frame = pd.DataFrame({"csv_x": ["1", "abc"], "csv_y": [1.0, 2.0]})
+    for source in (frame, {name: frame[name].to_numpy() for name in frame}):
+        with pytest.raises(ValueError, match="'csv_x' in .* as numbers: .*'abc'"):
+            DataLoader(_csv_model(), source=source)
+
+
 def test_na_cells_are_kept_as_nan_with_a_warning(tmp_path):
     (tmp_path / "holes.csv").write_text(
         "csv_x,csv_y\n1,10\nn/a,20\n3,\n", encoding="utf-8"
@@ -791,8 +831,11 @@ def test_na_cells_are_kept_as_nan_with_a_warning(tmp_path):
         data = DataLoader(_csv_model(), source=tmp_path / "holes.csv")
 
     messages = {str(warning.message) for warning in caught}
-    assert "'holes.csv': input 'csv_x' has 1 n/a values, kept as NaN." in messages
-    assert "'holes.csv': input 'csv_y' has 1 n/a values, kept as NaN." in messages
+    for name in ("csv_x", "csv_y"):
+        assert (
+            f"'holes.csv': input '{name}' has 1 n/a values, kept as NaN: a minimizer "
+            "that reads one gives a NaN loss. Fill them before training."
+        ) in messages
     assert np.isnan(_column_values(data, "csv_x")[1])
     assert np.isnan(_column_values(data, "csv_y")[2])
 

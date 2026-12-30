@@ -6,7 +6,14 @@ from typing import Any, Callable, Literal, cast
 
 from nnodely import constraints
 from nnodely.core import export, validation
-from nnodely.core.checks import _checked_bool, _checked_float, _checked_int
+from nnodely.core.checks import (
+    _checked_bool,
+    _checked_float,
+    _checked_int,
+    _check_loader,
+    _checked_name,
+    _refuse,
+)
 from nnodely.core.dag import (
     _free_name,
     _toposort,
@@ -26,6 +33,7 @@ from nnodely.core.minimizer import (
     Minimizer,
     MinimizerModel,
     Minimizers,
+    _check_losses,
     _check_minimizers_train_weights,
     _check_sides,
     _minimizer_stream,
@@ -155,13 +163,17 @@ class Modely:
            that shape");
         6. a value is no array, or not laid out as its Input ("takes
            shape");
-        7. a tensor is given while :attr:`jit_compile` is ``True`` ("set
+        7. the inputs hold batches of different sizes ("different numbers of
+           samples"), a batch of 1 included;
+        8. a tensor is given while :attr:`jit_compile` is ``True`` ("set
            model.jit_compile = False").
     TypeError
         If the model is called on something else than a dict, a list, an
         array or a stream ("is called with a dict keyed by Input or input
-        name"), or on streams and arrays together ("streams and arrays
-        together").
+        name"), on streams and arrays together ("streams and arrays
+        together"), or on an array of objects or text ("takes numbers"). If
+        ``inputs`` or ``outputs`` is a stream instead of a list ("is a
+        list").
 
     See Also
     --------
@@ -179,7 +191,9 @@ class Modely:
 
     The array of an Input is laid out ``(batch, *S, T, *D)``, as the Input
     is declared: its ``shape`` gives ``S``, ``T`` and ``D``. An Input without
-    a window has no ``T`` axis. Arrays need not be ``float32``.
+    a window has no ``T`` axis. The model computes in ``float32``: NumPy arrays
+    of another type are converted, with a warning unless they are
+    ``float64``, the default of NumPy.
 
     A dict may hold more keys than the model reads. A key that names no Input
     of the model, such as a target or another column, is ignored. So the
@@ -349,13 +363,17 @@ class Modely:
        NumPy arrays. Every array is laid out exactly as its Input.
     """
 
-    name: str
+    _name: str
     _inputs: list[Input]
     _outputs: list[Output]
     _order: list[Node]
 
     def __init__(self, name: str, inputs: list[Input], outputs: list[Output]) -> None:
         read: set[int] = set()
+        for label, streams in (("inputs", inputs), ("outputs", outputs)):
+            if isinstance(streams, Stream):
+                hint = f"Write {label}=[{streams.name}]."
+                _refuse(TypeError, "Modely", label, "a list", streams, hint)
         self._declare(name, inputs, outputs, read)
         hidden = [node.name for node in self._inputs if node._hidden]
         if hidden:
@@ -449,6 +467,16 @@ class Modely:
         # two as one node.
         self._rolled_inputs: dict[int, Input] = {}
 
+    @property
+    def name(self) -> str:
+        """The name, a non-empty string without a slash or a backslash. It
+        can be changed."""
+        return self._name
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._name = _checked_name("Modely", value)
+
     def __str__(self) -> str:
         """The model as a table: its name, then the names of every Input it
         reads, as :attr:`inputs` lists them, of its outputs, the number of its
@@ -534,6 +562,11 @@ class Modely:
             missing = [node.name for node in self._inputs if node not in given]
             if missing:
                 names = [node.name for node in self._inputs]
+                if not values:
+                    raise ValueError(
+                        f"Model {self.name!r} is called without data: give an "
+                        f"array, or a stream, for each of its inputs {names}."
+                    )
                 raise ValueError(
                     f"Model {self.name!r} has {len(names)} inputs {names}: used "
                     f"as a block it takes a stream for each, and {missing} have "
@@ -658,6 +691,14 @@ class Modely:
                 "got a tensor. Pass NumPy arrays, or set "
                 "model.jit_compile = False."
             )
+        sizes = {node.name: np.shape(inputs[node])[0] for node, _ in given}
+        if len(set(sizes.values())) > 1:
+            raise ValueError(
+                f"Model {self.name!r}: the inputs hold different numbers of "
+                f"samples, {sizes}. Give every input the same number: a "
+                "value that is the same for all is repeated with "
+                "np.repeat(value, n, axis=0)."
+            )
         # An optional input left out reads zeros, one step of a dynamic
         # sequence: a rollout of loop() starts from the first step of it alone.
         batch = np.shape(inputs[given[0][0]])[0]
@@ -670,6 +711,36 @@ class Modely:
         # NumPy arrays run as the setter of jit_compile set the Keras model,
         # and come back as NumPy arrays; tensors run op by op, gradient kept.
         model = self._keras_inference_model
+        if not tensors:
+            for node, _ in given:
+                dtype = np.asarray(inputs[node]).dtype
+                if dtype.kind in "OSUMmT":
+                    raise TypeError(
+                        f"Model {self.name!r}: input {node.name!r} takes numbers, "
+                        f"got an array of {dtype}. If its values are numbers, "
+                        "give value.astype('float32')."
+                    )
+            others = [
+                f"{node.name!r} is {dtype}"
+                for node, _ in given
+                if (dtype := np.asarray(inputs[node]).dtype)
+                not in (np.float32, np.float64)  # float64: the default of NumPy
+            ]
+            if others:
+                warnings.warn(
+                    f"Model {self.name!r} computes in float32, but its input "
+                    f"{', '.join(others)}: the values are converted, and a new "
+                    "type can compile the model again. Give float32 arrays, "
+                    "value.astype('float32').",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            if keras.backend.backend() == "tensorflow":
+                # TensorFlow counts the compilations of all the models
+                # together, and would warn of retracing once 5 different
+                # models are called, each compiled once.
+                model.make_predict_function()
+                model.predict_function._omit_frequent_tracing_warning = True
         with constraints._running(compiled=not tensors and model.jit_compile):
             results = model(arrays) if tensors else model.predict_on_batch(arrays)
         names = [output.name for output in self._outputs]
@@ -1117,6 +1188,7 @@ class Modely:
                 f"jit_compile is 'auto', True or False, got {value!r}: 'auto' "
                 "lets Keras decide, True compiles, False runs op by op."
             )
+        changed = value != self._jit_compile
         self._jit_compile = value
         model = self._keras_inference_model
         if model is not None:
@@ -1125,7 +1197,8 @@ class Modely:
             # predict function traced for the former value is dropped.
             model.jit_compile = None if value == "auto" else value
             model.run_eagerly = value is False
-            model.predict_function = None
+            if changed:
+                model.predict_function = None
 
     @property
     def built(self):
@@ -1158,7 +1231,8 @@ class Modely:
         model itself.
 
         Call it after the objectives and the feedbacks are declared: they add
-        to the graph that is built. Build again after a new objective. A
+        to the graph that is built. Build again after a new objective, not
+        before every call: the first call after a build compiles the model. A
         :class:`DataLoader` is made for the built model.
 
         Parameters
@@ -1185,7 +1259,10 @@ class Modely:
             named"): the data is keyed by input name. If a hidden state the
             user named, ``x.feedback(stream, hidden=True)``, has the name of
             another Input of the graph ("and one is a hidden state"): the
-            state of a layer takes a free name instead.
+            state of a layer takes a free name instead. If a loss function of
+            yours depends neither on what the model computes nor on its
+            weights ("depends neither on"), or returns nothing ("returns
+            None").
 
         See Also
         --------
@@ -1237,6 +1314,7 @@ class Modely:
         """
         from nnodely.core.layer import Identity
 
+        _check_losses(self)
         _rename_hidden_states(self)
         _refresh_keras_inputs(self)
         # A minimizer reads both of its sides from the forward pass, so every
@@ -1523,7 +1601,8 @@ class Modely:
             The loss function: a Keras loss name (``"mse"``, ``"mae"``,
             ``"huber"``, ``"log_cosh"``, ...), a serialized Keras loss, a
             ``keras.losses.Loss`` instance, or a function
-            ``loss(y_true, y_pred)``.
+            ``loss(y_true, y_pred)`` that computes with ``keras.ops`` and
+            returns a value per sample.
         gain : float, default 1.0
             The weight of the objective in the total loss, a finite number not
             below zero. ``0.5`` halves its importance, ``2.0`` doubles it. Its
@@ -1537,22 +1616,23 @@ class Modely:
         Raises
         ------
         ValueError
-            If ``name`` is not a non-empty string ("A minimizer name is a
-            non-empty string"). If ``loss`` is unknown ("Unknown or invalid Keras loss"). If ``gain``
-            is negative or not finite ("gain is a finite non-negative
-            number").
+            If ``name`` is empty or holds a slash or a backslash ("name is a
+            non-empty string"). If ``loss`` is unknown ("Unknown or invalid
+            Keras loss"). If ``gain`` is negative or not finite ("gain is a
+            finite non-negative number").
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
-            reads ("is not the Input"). If the target, read from the data,
-            has another shape than the source ("must have the same shape").
+            reads ("is not the Input", "is another Input of the name"). If
+            the target, read from the data, has another shape than the source
+            ("must have the same shape").
         KeyError
             If a name given for ``source`` or ``target`` is the name of no
             stream of the model ("is not the name of a stream"). The error is
             also a ``ValueError``.
         TypeError
-            If ``gain`` is not a number, or ``source`` is neither a stream nor
-            a name.
+            If ``name`` is not a string ("name is a string"), ``gain`` is not a
+            number, or ``source`` is neither a stream nor a name.
 
         Warns
         -----
@@ -1628,7 +1708,7 @@ class Modely:
         ...     warnings.simplefilter("always")
         ...     model = model.minimize("level", y, 3.0)
         >>> str(caught[0].message)
-        "Minimizer 'level' already exists in model 'offset': it is replaced by the new one."
+        "Minimizer 'level' already exists in model 'offset': it is replaced by the new one. To keep both, give the new one another name."
 
         A target of another shape than the source is refused, not broadcast:
 
@@ -1665,7 +1745,8 @@ class Modely:
             if existing["name"] == name:
                 warnings.warn(
                     f"Minimizer {name!r} already exists in model {self.name!r}: "
-                    "it is replaced by the new one.",
+                    "it is replaced by the new one. To keep both, give the new "
+                    "one another name.",
                     UserWarning,
                     stacklevel=2,
                 )
@@ -1676,8 +1757,7 @@ class Modely:
 
     def _check_minimizer_name(self, name, others: list[dict]) -> None:
         """Refuse ``name`` for a minimizer beside the minimizers ``others``."""
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"A minimizer name is a non-empty string, got {name!r}.")
+        _checked_name("Minimizer", name)
         # Its loss is logged under a key of its name, loss_<name>, which no
         # other name and no total of Keras can have: only the name is checked.
         if any(other["name"] == name for other in others):
@@ -2412,7 +2492,7 @@ class Modely:
         ]
         if names is None:
             return parameters
-        keys = [names] if isinstance(names, str) else list(names)
+        keys = [names] if isinstance(names, (str, Node, Modely)) else list(names)
         given = [key for key in keys if not isinstance(key, str)]
         if given:
             raise TypeError(
@@ -2504,8 +2584,12 @@ class Modely:
             If the model is not built ("Call build() before validate()"),
             has no objective ("No minimizers defined"), or the data is empty
             ("Validation dataset is empty"). If the data lacks an Input the
-            model reads ("which the data does not hold"). If an Input or an
-            output was renamed after the build ("build it again").
+            model reads ("which the data does not hold"), or holds it with
+            another shape ("Make the DataLoader for this model"). If an Input
+            or an output was renamed after the build ("build it again"). If
+            the loss of an objective cannot be computed ("its loss").
+        TypeError
+            If ``val_data`` is not a :class:`DataLoader`.
 
         See Also
         --------
@@ -2596,6 +2680,14 @@ class Modely:
                 "by the input names of the build it was made for: make it again "
                 "once the model is built again."
             )
+        for node in self._train_inputs:
+            shape = x_data[node.name].shape[1:]
+            if not _same_sizes(shape, node.shape.tuple):
+                raise ValueError(
+                    f"Model {self.name!r}: input {node.name!r} takes samples of "
+                    f"shape {node.shape.tuple}, and the data holds {shape}. Make "
+                    "the DataLoader for this model."
+                )
         mask = getattr(data, "mask", None)
         return x_data, None if mask is None else np.asarray(mask, dtype=np.float32)
 
@@ -2693,15 +2785,22 @@ class Modely:
             before training"). If ``epochs`` or ``batch_size`` is below 1,
             or ``lr`` is negative ("lr is a non-negative number"). If the
             data is empty, or lacks an Input the model reads ("which the data
-            does not hold"). If the optimizer name is unknown ("The supported
-            optimizers are"), or ``optimizer_kwargs`` holds
+            does not hold"), or holds it with another shape ("Make the
+            DataLoader for this model"). If the optimizer name is unknown
+            ("The supported optimizers are"), or ``optimizer_kwargs`` holds
             ``"learning_rate"``. If early stopping monitors a quantity
-            training does not log ("which training does not log").
+            training does not log ("which training does not log"). If the
+            loss of an objective cannot be computed, a function that uses
+            NumPy for one ("Minimizer 'fit': its loss").
         TypeError
-            If ``train_data`` is not a :class:`DataLoader`, ``epochs`` or
-            ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
-            ``verbose`` not ``True`` or ``False``, or ``early_stopping`` has
-            another type.
+            If ``train_data`` or ``val_data`` is not a :class:`DataLoader`,
+            ``epochs`` or ``batch_size`` not an integer, ``lr`` not a number,
+            ``shuffle`` or ``verbose`` not ``True`` or ``False``, or
+            ``early_stopping`` has another type.
+        RuntimeError
+            If the loss becomes infinite or nan ("the training diverged"). The
+            training stops there, and the weights go back to their values
+            before it.
 
         See Also
         --------
@@ -2817,11 +2916,9 @@ class Modely:
         lr = _checked_float("", "lr", lr, minimum=0)
         shuffle = _checked_bool("", "shuffle", shuffle)
         verbose = _checked_bool("", "verbose", verbose)
-        if not hasattr(train_data, "as_dict"):
-            raise TypeError(
-                f"train_data is a DataLoader, got {type(train_data).__name__}: "
-                "DataLoader(model, source=...) lays the data out for training."
-            )
+        _check_loader("train_data", train_data)
+        if val_data is not None:
+            _check_loader("val_data", val_data)
 
         n_samples = len(train_data)
         if n_samples == 0:
@@ -2843,6 +2940,7 @@ class Modely:
         stopper = _resolve_early_stopping(early_stopping, logged)
         self._keras_model.set_minimizers(_resolve_minimizer_terms(self))
         _check_minimizers_train_weights(self, self._keras_model)
+        _check_losses(self)  # one set after the build
 
         x_data, mask = self._training_arrays(train_data)
 
@@ -2862,6 +2960,7 @@ class Modely:
             jit_compile=self._jit_compile,  # pyright: ignore[reportArgumentType]
             run_eagerly=self._jit_compile is False,
         )
+        start = self._keras_model.get_weights()
         with constraints._running(compiled=self._keras_model.jit_compile):
             history = self._keras_model.fit(
                 x=x_data,
@@ -2877,8 +2976,20 @@ class Modely:
                         else []
                     ),
                     *([stopper] if stopper is not None else []),
+                    # Without it Keras trains to the last epoch on nan.
+                    keras.callbacks.TerminateOnNaN(),
                 ],
                 validation_data=validation_data,
+            )
+        losses = history.history["loss"]
+        if not np.isfinite(losses[-1]):
+            # A new build would keep the weights as they are, nan included.
+            self._keras_model.set_weights(start)
+            raise RuntimeError(
+                f"Model {self.name!r}: the training diverged at epoch "
+                f"{len(losses)}, where its loss is {losses[-1]}. The weights are "
+                "back to their values before train(). Lower the learning rate, "
+                "scale the data, or check that it holds no n/a values."
             )
         if resolved_optimizer.use_ema:
             # Keras writes the moving average into the variables at the end
@@ -3126,16 +3237,13 @@ class Modely:
             raise ValueError(f"weights is True, False or 'all', got {weights!r}.")
         # Loaded, a model with weights of its own is built: its Inputs need
         # names of their own, and its weights a Keras model to write them
-        # from. It is built to write them, not to run: what that would warn
-        # about is said once it is built to run.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            for model in _nodes_and_models(self)[1]:
-                # The model, and every block saving weights of its own.
-                if model is self or weights == "all" or (weights and model.built):
-                    model._check_inputs_apart(model._inputs)
-                    if weights and not model.built:
-                        model.build()
+        # from.
+        for model in _nodes_and_models(self)[1]:
+            # The model, and every block saving weights of its own.
+            if model is self or weights == "all" or (weights and model.built):
+                model._check_inputs_apart(model._inputs)
+                if weights and not model.built:
+                    model.build()
         ModelSerializer.serialize(self, path, weights=weights)
 
     @classmethod

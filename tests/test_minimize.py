@@ -223,13 +223,14 @@ def test_minimize_keeps_an_explicit_constant_target():
     assert model._minimizers[0]["target"] is three
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_minimize_with_an_existing_name_replaces_it_and_warns():
     x, _, _, out = _gain_model()
     model = Modely("model", inputs=[x], outputs=[out])
     model.minimize("error", out, Input("y", tw=1))
     model.minimize("other", out, 2.0)
 
-    with pytest.warns(UserWarning, match="'error' already exists"):
+    with pytest.warns(UserWarning, match="'error' already exists.*another name"):
         model.minimize("error", out, 1.0, loss="mae")
 
     assert [m["name"] for m in model._minimizers] == ["error", "other"]
@@ -239,6 +240,7 @@ def test_minimize_with_an_existing_name_replaces_it_and_warns():
     np.testing.assert_allclose(to_numpy(value), [3.0])
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_a_replaced_minimizer_is_the_one_trained():
     x, _, _, out = _gain_model()
     y = Input("y", tw=1)
@@ -685,6 +687,7 @@ def test_training_on_no_trainable_weight_is_refused():
         _training_loss(model, data)
 
 
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
 def test_a_minimizer_without_trainable_weights_warns_and_adds_a_constant():
     x, _, _, out = _gain_model()
     y = Input("y", tw=1)
@@ -694,7 +697,9 @@ def test_a_minimizer_without_trainable_weights_warns_and_adds_a_constant():
     model.build()
     data = _load(model)
 
-    with pytest.warns(UserWarning, match="'baseline'.*no trainable weight"):
+    with pytest.warns(
+        UserWarning, match=r"no trainable weight.*\['baseline'\]\.remove"
+    ):
         loss = _training_loss(model, data)
 
     X, Y = _column("data_1"), _column("data_3")
@@ -844,6 +849,7 @@ def test_output_vs_output_trains_both_sides():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("rebuild", [True, False], ids=["rebuilt", "not_rebuilt"])
+@pytest.mark.filterwarnings("ignore:Gradients do not exist")
 def test_a_removed_minimizer_no_longer_trains_its_weights(rebuild):
     x = Input("x", tw=1)
     y = Input("y", tw=1)
@@ -1443,7 +1449,7 @@ def test_a_stream_of_a_block_is_refused():
         model.minimize("bad", inner, Input("blk_meas", tw=1))
     # Another Input of the name of the model's would read its data.
     with pytest.raises(
-        ValueError, match="not the Input 'blk_z' model 'blk_outer' reads"
+        ValueError, match="of the name of one model 'blk_outer' already reads"
     ):
         model.minimize("bad", "blk_out", Input("blk_z", tw=1))
     # A bare Input is a column of the data, whatever model declares it.

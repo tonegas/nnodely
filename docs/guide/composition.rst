@@ -167,9 +167,13 @@ object can be renamed at any time and is still found. A renamed Parameter or
 model is picked, frozen and saved under its new name. A renamed Input is read
 from the data by its new name, and a renamed output is returned under it. An
 objective is renamed the same way, ``model.minimizers["fit"].name =
-"track"``. Training and validation key their data by the names the model was
+"track"``. A layer already called keeps its former name in the streams it
+returned and in its weights: the new one names its later calls. Training and validation key their data by the names the model was
 built with, so they need a new ``build()`` after an Input or an output is
 renamed.
+
+A name is a non-empty string without a slash or a backslash. Any other is
+refused with the same error when the object is created and when it is renamed.
 
 Input and output names are the keys of the data and of the results, so they
 stay unique within a model:
