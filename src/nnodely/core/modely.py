@@ -6,7 +6,12 @@ from typing import Any, Callable, Literal, cast
 
 from nnodely import constraints
 from nnodely.core import export, validation
-from nnodely.core.checks import _checked_bool, _checked_float, _checked_int
+from nnodely.core.checks import (
+    _checked_bool,
+    _checked_float,
+    _checked_int,
+    _checked_name,
+)
 from nnodely.core.dag import (
     _free_name,
     _toposort,
@@ -351,7 +356,7 @@ class Modely:
        NumPy arrays. Every array is laid out exactly as its Input.
     """
 
-    name: str
+    _name: str
     _inputs: list[Input]
     _outputs: list[Output]
     _order: list[Node]
@@ -450,6 +455,16 @@ class Modely:
         # its step, by the Input it stands for (_Step.key). The graph draws the
         # two as one node.
         self._rolled_inputs: dict[int, Input] = {}
+
+    @property
+    def name(self) -> str:
+        """The name, a non-empty string without a slash or a backslash. It
+        can be changed."""
+        return self._name
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._name = _checked_name("Modely", value)
 
     def __str__(self) -> str:
         """The model as a table: its name, then the names of every Input it
@@ -1564,10 +1579,10 @@ class Modely:
         Raises
         ------
         ValueError
-            If ``name`` is not a non-empty string ("A minimizer name is a
-            non-empty string"). If ``loss`` is unknown ("Unknown or invalid Keras loss"). If ``gain``
-            is negative or not finite ("gain is a finite non-negative
-            number").
+            If ``name`` is empty or holds a slash or a backslash ("name is a
+            non-empty string"). If ``loss`` is unknown ("Unknown or invalid
+            Keras loss"). If ``gain`` is negative or not finite ("gain is a
+            finite non-negative number").
             If a side reads the graph of another model ("is a stream of the
             graph of"), a fed-back Input the model does not read ("is fed
             back, and model"), or another Input of the name of one the model
@@ -1578,8 +1593,8 @@ class Modely:
             stream of the model ("is not the name of a stream"). The error is
             also a ``ValueError``.
         TypeError
-            If ``gain`` is not a number, or ``source`` is neither a stream nor
-            a name.
+            If ``name`` is not a string ("name is a string"), ``gain`` is not a
+            number, or ``source`` is neither a stream nor a name.
 
         Warns
         -----
@@ -1704,8 +1719,7 @@ class Modely:
 
     def _check_minimizer_name(self, name, others: list[dict]) -> None:
         """Refuse ``name`` for a minimizer beside the minimizers ``others``."""
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"A minimizer name is a non-empty string, got {name!r}.")
+        _checked_name("Minimizer", name)
         # Its loss is logged under a key of its name, loss_<name>, which no
         # other name and no total of Keras can have: only the name is checked.
         if any(other["name"] == name for other in others):

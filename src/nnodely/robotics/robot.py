@@ -10,7 +10,7 @@ import numpy as np
 
 from nnodely.constraints import Inertia, Positive, Rotation
 from nnodely.core.layer import Layer
-from nnodely.core.stream import Stream
+from nnodely.core.stream import Node, Stream
 from nnodely.layers.parameter import Constant, Parameter
 from nnodely.layers.transforms import _LEVI
 from nnodely.robotics.algorithms import _inertial_params
@@ -285,6 +285,8 @@ class Robot:
     """
 
     _LABELS = ("rotation", "translation", "mass", "com", "inertia")
+
+    name = Node.name  # checked as the name of a layer, on renaming too
 
     def __init__(
         self,

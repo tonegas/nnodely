@@ -95,6 +95,12 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Changed
 
+- **Every name follows one rule, on creation and on renaming**: a non-empty
+  string without `/` or `\`. Any other raises `TypeError` or `ValueError` at
+  once, also for `x.name = "a/b"`, the name of a `Modely`, an `Output` or a
+  minimizer. Such a name failed later with an error of Keras or TensorFlow, or
+  worked for some objects and backends only. A model saved with one no longer
+  loads: rename the object with the version that saved it, and save again.
 - **A model called on NumPy arrays that are not `float32` says so** with a
   warning, unless they are `float64`, the default of NumPy. The values are
   converted as before.

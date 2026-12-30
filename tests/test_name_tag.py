@@ -37,6 +37,7 @@ from nnodely import (
     Parameter,
 )
 from nnodely.core.layer import Layer
+from nnodely.robotics import Robot, RobotDef
 
 _WINDOW = np.array([[[1.0], [2.0], [3.0]]], np.float32)
 
@@ -460,6 +461,52 @@ def test_html_draws_two_layers_of_one_name_apart(tmp_path):
 # ---------------------------------------------------------------------------
 # Renaming: obj.name = "new", before or after the build
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "refused, error, message",
+    [
+        (5, TypeError, "name is a string, got 5"),
+        ("", ValueError, "name is a non-empty string without .*, got ''"),
+        ("a/b", ValueError, "name is a non-empty string without .*, got 'a/b'"),
+        ("a\\b", ValueError, "name is a non-empty string without '/' or"),
+    ],
+)
+def test_a_name_refused_at_creation_is_refused_when_renaming(refused, error, message):
+    # Once taken without a word: the build failed later, deep in Keras.
+    x = Input("rr_x", tw=1)
+    layer = Linear(features=1, name="rr_layer")
+    y = Output("rr_y", layer(x) * Parameter("rr_k", value=2.0))
+    model = Modely("rr_model", inputs=[x], outputs=[y])
+    model.minimize("rr_fit", y, 0.0)
+    objects = [x, layer, y, model, model.parameters["rr_k"], model.minimizers["rr_fit"]]
+    objects += [Constant("rr_c", value=1.0), Robot(RobotDef.from_types("R"))]
+    # These three make layers, named after them.
+    objects += [Integrate(), LocalModel(), EquationLearner(["sin"])]
+    for item in objects:
+        name = item.name
+        with pytest.raises(error, match=f"{type(item).__name__}: {message}"):
+            item.name = refused
+        assert item.name == name
+    model.build()
+
+
+def test_a_name_given_by_renaming_is_not_generated_again():
+    # The next name Linear generates, given by hand to another node first.
+    number = int(Linear().name.removeprefix("Linear"))
+    x = Input("rg_x", tw=1)
+    x.name = f"Linear{number + 1}"
+    assert Linear().name == f"Linear{number + 2}"
+
+
+def test_renaming_a_layer_changes_only_its_later_calls():
+    x = Input("rc_x", tw=1)
+    layer = Linear(features=1, name="rc_first")
+    before = layer(x)
+    layer.name = "rc_second"
+    after = layer(x)
+    assert (before.name, after.name) == ("rc_first", "rc_second")
+    assert layer.weights["kernel"].name == "rc_first_kernel"
 
 
 def _gain_model():
@@ -1184,12 +1231,12 @@ def test_two_undeclared_inputs_of_one_name_are_both_listed():
         (
             lambda: Fir(name="a/b"),
             ValueError,
-            "Fir: name is a non-empty string without '/', got 'a/b'",
+            "Fir: name is a non-empty string without '/'",
         ),
         (
             lambda: Linear(name=""),
             ValueError,
-            "Linear: name is a non-empty string without '/', got ''",
+            "Linear: name is a non-empty string without '/'",
         ),
         (
             lambda: Input("a/b"),
@@ -1218,9 +1265,25 @@ def test_two_undeclared_inputs_of_one_name_are_both_listed():
             ValueError,
             "EquationLearner: name is a non-empty string",
         ),
+        (
+            lambda: Output("a/b", Input("sl_x", tw=1)),
+            ValueError,
+            "Output: name is a non-empty string without '/'",
+        ),
+        (
+            lambda: Modely("a/b", inputs=[], outputs=[]),
+            ValueError,
+            "Modely: name is a non-empty string without '/'",
+        ),
+        (
+            lambda: Modely(5, inputs=[], outputs=[]),  # type: ignore[arg-type]
+            TypeError,
+            "Modely: name is a string, got 5",
+        ),
     ],
 )
 def test_a_name_keras_takes_is_a_non_empty_string_without_a_slash(make, error, message):
-    # Keras names its layers and inputs after it, and refuses a "/" in them.
+    # Keras names its layers and inputs after it, and refuses a "/" in them;
+    # TensorFlow refuses a backslash, once the model is called.
     with pytest.raises(error, match=message):
         make()

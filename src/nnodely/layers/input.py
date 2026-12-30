@@ -2,7 +2,7 @@ from numbers import Integral
 from typing import Any
 
 from nnodely.core.dag import Table
-from nnodely.core.checks import _checked_float, _checked_name
+from nnodely.core.checks import _checked_float
 from nnodely.core.layer import Layer
 from nnodely.core.shape import _same_steps
 from nnodely.core.stream import Stream
@@ -362,7 +362,6 @@ class Input(Stream):
         seq: int | str | tuple[int | str, ...] | None = None,
         tw: int | tuple[int, int] | None = None,
     ):
-        _checked_name("Input", name)
         sequence = _sequence(name, seq)
         window = _window(name, tw)
         if sequence and window is None:

@@ -4,6 +4,7 @@ import inspect
 from copy import copy
 from typing import Any, Sequence
 
+from nnodely.core.checks import _checked_name
 from nnodely.core.shape import Shape
 
 #: Every node class, by its module and name (:func:`_class_path`): a model
@@ -60,7 +61,7 @@ def _object_repr(obj, **fields) -> str:
 
 
 class Node:
-    name: str
+    _name: str
     _preds: list[Node]
     #: The model the node holds (the one it calls, or rolls out), or None.
     _model: Any = None
@@ -74,7 +75,17 @@ class Node:
     def __init__(self, name: str, preds: list[Node] | None = None) -> None:
         self.name = name
         self._preds = preds or []
-        _reserve_name(name)
+
+    @property
+    def name(self) -> str:
+        """The name, a non-empty string without a slash or a backslash. It
+        can be changed."""
+        return self._name
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._name = _checked_name(type(self).__name__, value)
+        _reserve_name(value)
 
     def __call__(self, inputs: Sequence[Node]) -> Any:
         node = copy(self)

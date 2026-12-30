@@ -114,9 +114,10 @@ def _checked_bool(owner: str, label: str, value) -> bool:
 
 def _checked_name(owner: str, name) -> str:
     """``name``, the name of ``owner``, which Keras names a layer or an
-    input after: Keras refuses a "/" in it."""
+    input after: Keras refuses a "/" in it, and TensorFlow a backslash."""
     if not isinstance(name, str):
         _refuse(TypeError, owner, "name", "a string", name)
-    if not name or "/" in name:
-        _refuse(ValueError, owner, "name", "a non-empty string without '/'", name)
+    if not name or "/" in name or "\\" in name:
+        what = "a non-empty string without '/' or '\\'"
+        _refuse(ValueError, owner, "name", what, name)
     return name
