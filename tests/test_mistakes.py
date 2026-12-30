@@ -57,9 +57,9 @@ def test_a_model_called_on_batches_of_different_sizes_lists_them():
     model = _model()
     with pytest.raises(ValueError, match=r"samples, \{'x': 2, 't': 3\}"):
         model({"x": np.ones((2, 2, 1)), "t": np.ones((3, 1, 1))})
-    # One sample is broadcast to the others.
-    result = model({"x": np.ones((3, 2, 1)), "t": np.ones((1, 1, 1))})
-    assert result["y"].shape == (3, 1, 1)
+    # One sample is not repeated for the others: it can be a mistake.
+    with pytest.raises(ValueError, match=r"\{'x': 3, 't': 1\}.*np.repeat"):
+        model({"x": np.ones((3, 2, 1)), "t": np.ones((1, 1, 1))})
 
 
 def test_a_model_called_without_data_lists_its_inputs():
@@ -188,8 +188,81 @@ def test_a_loss_that_cannot_be_computed_names_its_minimizer(loss, what):
     x = Input("x", tw=2)
     y = Output("y", Fir()(x))
     model = Modely("model", inputs=[x], outputs=[y]).minimize("fit", y, 0.0, loss=loss)
-    data = DataLoader(model.build(), source={"x": np.arange(9.0)})
+    # What it returns is known at the build, an error when it is trained.
     with pytest.raises(
         ValueError, match=f"Minimizer 'fit': its loss {what}.*keras.ops"
     ):
+        model.build()
+        data = DataLoader(model, source={"x": np.arange(9.0)})
         model.train(data, epochs=1, verbose=False)
+
+
+def _forgetful_loss(y_true, y_pred):
+    return keras.ops.mean(y_true**2, axis=-1)
+
+
+def _flat_loss(y_true, y_pred):
+    # Zero on every value of the trial, and yet it reads the prediction.
+    return keras.ops.maximum(keras.ops.abs(y_true - y_pred) - 5.0, 0.0)
+
+
+def _branching_loss(y_true, y_pred):
+    return y_pred**2 if keras.ops.mean(y_pred) > 0 else y_pred
+
+
+def _losing_model(loss, flip=False):
+    x = Input("x", tw=2)
+    y = Output("y", Fir()(x))
+    model = Modely("model", inputs=[x], outputs=[y])
+    sides = (Input("t", tw=1), y) if flip else (y, Input("t", tw=1))
+    return model.minimize("fit", *sides, loss=loss)
+
+
+def test_a_loss_that_ignores_the_prediction_is_refused_at_the_build():
+    match = "'fit': its loss '_forgetful_loss' depends neither on what the model"
+    model = _losing_model(_forgetful_loss)
+    with pytest.raises(ValueError, match=match):
+        model.build()
+    # One set after the build is refused by the training.
+    model = _losing_model("mse").build()
+    model.minimizers["fit"].loss = _forgetful_loss
+    data = DataLoader(model, source={"x": np.arange(9.0), "t": np.arange(9.0)})
+    with pytest.raises(ValueError, match=match):
+        model.train(data, epochs=1, verbose=False)
+
+
+def test_a_loss_that_reads_what_the_model_computes_is_built():
+    for loss in (_flat_loss, _branching_loss, "mae", keras.losses.Huber()):
+        assert _losing_model(loss).build().built
+    # What the model computes is here the target, y_true.
+    assert _losing_model(_forgetful_loss, flip=True).build().built
+
+
+def test_a_loss_that_reads_a_weight_itself_trains_it():
+    x = Input("x", tw=1)
+    k = Parameter("k", value=[1.0])
+    y = Output("y", k * x)
+    model = Modely("model", inputs=[x], outputs=[y])
+    model.minimize(
+        "small", y, 0.0, loss=lambda y_true, y_pred: keras.ops.square(k.param)
+    ).build()
+    data = DataLoader(model, source={"x": np.arange(9.0)})
+    model.train(data, epochs=1, lr=0.1, verbose=False)
+    trained = np.array(k.value)
+    assert 0 < trained[0] < 1
+    # The check, made again on the weights in use, leaves them as they are.
+    model.build()
+    np.testing.assert_array_equal(np.array(k.value), trained)
+
+
+def test_a_loss_that_reads_a_weight_training_does_not_change_is_refused():
+    x = Input("x", tw=1)
+    k, other = Parameter("k", value=[1.0]), Parameter("other", value=[1.0])
+    y = Output("y", k * x)
+    Modely("elsewhere", inputs=[x], outputs=[Output("z", other * x)]).build()
+    model = Modely("model", inputs=[x], outputs=[y])
+    model.minimize(
+        "small", y, 0.0, loss=lambda y_true, y_pred: keras.ops.square(other.param)
+    )
+    with pytest.raises(ValueError, match="depends neither on what the model"):
+        model.build()

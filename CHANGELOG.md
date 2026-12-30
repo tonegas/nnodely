@@ -191,6 +191,12 @@ All notable changes to nnodely are recorded here. The format follows
   stops at the first such batch, puts the weights back to their values before
   the training, and raises a `RuntimeError`. A training on data that holds n/a
   values ends the same way.
+- **A loss function that depends neither on what the model computes nor on
+  its weights is refused** by `Modely.build`, with the same `ValueError` on
+  every backend: training could not change the model.
+- **A model called on arrays asks for the same number of samples in every
+  input.** An input of one sample was repeated for the others, which hid a
+  batch given by mistake. Repeat the value with `np.repeat(value, n, axis=0)`.
 
 ### Removed
 

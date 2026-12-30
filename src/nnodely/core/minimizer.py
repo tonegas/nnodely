@@ -133,13 +133,12 @@ def _rollout_mask(term, target, y):
     return outer_view(keras.ops.cast(y, "bool"), len(target.shape))
 
 
-def _loss_error(term, what: str) -> ValueError:
-    """The error of a minimizer whose loss cannot be computed. Checked where
-    the loss is called: tried earlier on other tensors, a loss that works
-    could be refused."""
-    loss = term.loss.loss if term.masked else term.loss
+def _loss_error(name: str, loss, what: str) -> ValueError:
+    """The error of the minimizer ``name``, whose loss cannot be used."""
+    if isinstance(loss, MaskedLoss):
+        loss = loss.loss
     return ValueError(
-        f"Minimizer {term.name!r}: its loss {_loss_name(loss)!r} "
+        f"Minimizer {name!r}: its loss {_loss_name(loss)!r} "
         f"{what.splitlines()[0].rstrip('.')}. A loss of your own is a function "
         "loss(y_true, y_pred) that computes with keras.ops, not with NumPy, and "
         "returns a value per sample."
@@ -221,9 +220,9 @@ class MinimizerModel(keras.Model):
         try:
             loss = term.loss(target, source)
         except Exception as error:  # of the backend, or of the function itself
-            raise _loss_error(term, f"fails: {error}") from error
+            raise _loss_error(term.name, term.loss, f"fails: {error}") from error
         if loss is None:
-            raise _loss_error(term, "returns None")
+            raise _loss_error(term.name, term.loss, "returns None")
         # A loss function returns one value per sample, a Loss instance the
         # reduced value: the mean is how compile() reduces either.
         return keras.ops.mean(loss)
@@ -526,6 +525,77 @@ def _resolve_minimizer_terms(model) -> list[_MinimizerTerm]:
         )
         for minimizer in model._minimizers
     ]
+
+
+def _check_losses(model) -> None:
+    """Refuse a loss function of the user that returns nothing, or the same
+    value whatever the model computes and whatever its weights are, which
+    would train nothing.
+
+    It is tried on random values and on nan. One that ignores the prediction
+    gives the same finite value every time, while one that is flat over some
+    values, such as a hinge, still gives nan on nan. A loss that fails here is
+    left to the training, which calls it on the real values.
+    """
+    for minimizer in model._minimizers:
+        loss = _resolve_loss(minimizer["loss"])
+        owner = type(loss) if isinstance(loss, keras.losses.Loss) else loss
+        if getattr(owner, "__module__", "").startswith("keras."):
+            continue
+        sides = [minimizer["target"], minimizer["source"]]
+        trained = [_reaches_trainable_weight(side) for side in sides]
+        if not any(trained):
+            continue  # _check_minimizers_train_weights says so
+        shape = (2, *(size or 2 for size in minimizer["source"].shape.tuple))
+        rng = np.random.default_rng(0)
+        fixed = rng.random(shape, np.float32)
+
+        def value(varied):
+            given = [varied if train else fixed for train in trained]
+            result = loss(*map(keras.ops.convert_to_tensor, given))
+            return None if result is None else keras.ops.convert_to_numpy(result)
+
+        try:
+            first = value(rng.random(shape, np.float32))
+            others = [
+                value(rng.random(shape, np.float32)),
+                value(np.full(shape, np.nan, np.float32)),
+            ]
+            if first is not None and _constant(first, others):
+                others.append(_with_nan_weights(model, lambda: value(fixed)))
+        except Exception:
+            continue
+        if first is None:
+            raise _loss_error(minimizer["name"], loss, "returns None")
+        if _constant(first, others):
+            raise _loss_error(
+                minimizer["name"],
+                loss,
+                "depends neither on what the model computes nor on its weights, "
+                "so training could not change it: use y_pred",
+            )
+
+
+def _constant(first, others: list) -> bool:
+    return bool(
+        np.isfinite(first).all()
+        and all(np.array_equal(first, other) for other in others)
+    )
+
+
+def _with_nan_weights(model, compute):
+    """What ``compute`` gives while the trainable weights of ``model`` are nan:
+    a loss can read a weight itself, as a penalty on it does."""
+    km = model._keras_model
+    weights = [] if km is None else km.trainable_variables
+    held = [keras.ops.convert_to_numpy(weight).copy() for weight in weights]
+    try:
+        for weight, value in zip(weights, held):
+            weight.assign(np.full_like(value, np.nan))
+        return compute()
+    finally:
+        for weight, value in zip(weights, held):
+            weight.assign(value)
 
 
 def _check_minimizers_train_weights(model, km: keras.Model) -> None:

@@ -33,6 +33,7 @@ from nnodely.core.minimizer import (
     Minimizer,
     MinimizerModel,
     Minimizers,
+    _check_losses,
     _check_minimizers_train_weights,
     _check_sides,
     _minimizer_stream,
@@ -163,7 +164,7 @@ class Modely:
         6. a value is no array, or not laid out as its Input ("takes
            shape");
         7. the inputs hold batches of different sizes ("different numbers of
-           samples"): only a batch of 1 is repeated;
+           samples"), a batch of 1 included;
         8. a tensor is given while :attr:`jit_compile` is ``True`` ("set
            model.jit_compile = False").
     TypeError
@@ -691,10 +692,12 @@ class Modely:
                 "model.jit_compile = False."
             )
         sizes = {node.name: np.shape(inputs[node])[0] for node, _ in given}
-        if len(set(sizes.values()) - {1}) > 1:  # a batch of 1 is broadcast
+        if len(set(sizes.values())) > 1:
             raise ValueError(
                 f"Model {self.name!r}: the inputs hold different numbers of "
-                f"samples, {sizes}. Give every input the same batch."
+                f"samples, {sizes}. Give every input the same number: a "
+                "value that is the same for all is repeated with "
+                "np.repeat(value, n, axis=0)."
             )
         # An optional input left out reads zeros, one step of a dynamic
         # sequence: a rollout of loop() starts from the first step of it alone.
@@ -1256,7 +1259,10 @@ class Modely:
             named"): the data is keyed by input name. If a hidden state the
             user named, ``x.feedback(stream, hidden=True)``, has the name of
             another Input of the graph ("and one is a hidden state"): the
-            state of a layer takes a free name instead.
+            state of a layer takes a free name instead. If a loss function of
+            yours depends neither on what the model computes nor on its
+            weights ("depends neither on"), or returns nothing ("returns
+            None").
 
         See Also
         --------
@@ -1308,6 +1314,7 @@ class Modely:
         """
         from nnodely.core.layer import Identity
 
+        _check_losses(self)
         _rename_hidden_states(self)
         _refresh_keras_inputs(self)
         # A minimizer reads both of its sides from the forward pass, so every
@@ -2933,6 +2940,7 @@ class Modely:
         stopper = _resolve_early_stopping(early_stopping, logged)
         self._keras_model.set_minimizers(_resolve_minimizer_terms(self))
         _check_minimizers_train_weights(self, self._keras_model)
+        _check_losses(self)  # one set after the build
 
         x_data, mask = self._training_arrays(train_data)
 
@@ -2975,7 +2983,7 @@ class Modely:
             )
         losses = history.history["loss"]
         if not np.isfinite(losses[-1]):
-            # Not even a new build would draw the weights again.
+            # A new build would keep the weights as they are, nan included.
             self._keras_model.set_weights(start)
             raise RuntimeError(
                 f"Model {self.name!r}: the training diverged at epoch "
