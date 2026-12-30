@@ -405,8 +405,8 @@ class _Value(Layer):
         ------
         ValueError
             If the model is not built yet ("build it first"), if the value is
-            not laid out as the one it replaces ("shape error"), or if it is
-            outside the set of the constraint.
+            not laid out as the one it replaces ("shape error"), if it holds
+            nan or None, or if it is outside the set of the constraint.
 
         Examples
         --------
@@ -431,6 +431,11 @@ class _Value(Layer):
                 "build it first, or declare the value with value=."
             )
         array = np.asarray(value, dtype=np.float32)
+        if np.isnan(array).any():  # None too is read as nan
+            raise ValueError(
+                f"{self._owner()}: the value assigned holds nan or None, which "
+                "every output computed with it would be. Give numbers."
+            )
         laid_out = self.shape.tuple
         held = math.prod(laid_out)
         if array.shape != laid_out and not (array.ndim <= 1 and array.size == held):

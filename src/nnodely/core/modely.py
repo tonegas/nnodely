@@ -10,7 +10,9 @@ from nnodely.core.checks import (
     _checked_bool,
     _checked_float,
     _checked_int,
+    _check_loader,
     _checked_name,
+    _refuse,
 )
 from nnodely.core.dag import (
     _free_name,
@@ -160,13 +162,17 @@ class Modely:
            that shape");
         6. a value is no array, or not laid out as its Input ("takes
            shape");
-        7. a tensor is given while :attr:`jit_compile` is ``True`` ("set
+        7. the inputs hold batches of different sizes ("different numbers of
+           samples"): only a batch of 1 is repeated;
+        8. a tensor is given while :attr:`jit_compile` is ``True`` ("set
            model.jit_compile = False").
     TypeError
         If the model is called on something else than a dict, a list, an
         array or a stream ("is called with a dict keyed by Input or input
-        name"), or on streams and arrays together ("streams and arrays
-        together").
+        name"), on streams and arrays together ("streams and arrays
+        together"), or on an array of objects or text ("takes numbers"). If
+        ``inputs`` or ``outputs`` is a stream instead of a list ("is a
+        list").
 
     See Also
     --------
@@ -363,6 +369,10 @@ class Modely:
 
     def __init__(self, name: str, inputs: list[Input], outputs: list[Output]) -> None:
         read: set[int] = set()
+        for label, streams in (("inputs", inputs), ("outputs", outputs)):
+            if isinstance(streams, Stream):
+                hint = f"Write {label}=[{streams.name}]."
+                _refuse(TypeError, "Modely", label, "a list", streams, hint)
         self._declare(name, inputs, outputs, read)
         hidden = [node.name for node in self._inputs if node._hidden]
         if hidden:
@@ -675,6 +685,12 @@ class Modely:
                 "got a tensor. Pass NumPy arrays, or set "
                 "model.jit_compile = False."
             )
+        sizes = {node.name: np.shape(inputs[node])[0] for node, _ in given}
+        if len(set(sizes.values()) - {1}) > 1:  # a batch of 1 is broadcast
+            raise ValueError(
+                f"Model {self.name!r}: the inputs hold different numbers of "
+                f"samples, {sizes}. Give every input the same batch."
+            )
         # An optional input left out reads zeros, one step of a dynamic
         # sequence: a rollout of loop() starts from the first step of it alone.
         batch = np.shape(inputs[given[0][0]])[0]
@@ -688,6 +704,14 @@ class Modely:
         # and come back as NumPy arrays; tensors run op by op, gradient kept.
         model = self._keras_inference_model
         if not tensors:
+            for node, _ in given:
+                dtype = np.asarray(inputs[node]).dtype
+                if dtype.kind in "OSUMmT":
+                    raise TypeError(
+                        f"Model {self.name!r}: input {node.name!r} takes numbers, "
+                        f"got an array of {dtype}. If its values are numbers, "
+                        "give value.astype('float32')."
+                    )
             others = [
                 f"{node.name!r} is {dtype}"
                 for node, _ in given
@@ -2454,7 +2478,7 @@ class Modely:
         ]
         if names is None:
             return parameters
-        keys = [names] if isinstance(names, str) else list(names)
+        keys = [names] if isinstance(names, (str, Node, Modely)) else list(names)
         given = [key for key in keys if not isinstance(key, str)]
         if given:
             raise TypeError(
@@ -2546,8 +2570,11 @@ class Modely:
             If the model is not built ("Call build() before validate()"),
             has no objective ("No minimizers defined"), or the data is empty
             ("Validation dataset is empty"). If the data lacks an Input the
-            model reads ("which the data does not hold"). If an Input or an
-            output was renamed after the build ("build it again").
+            model reads ("which the data does not hold"), or holds it with
+            another shape ("Make the DataLoader for this model"). If an Input
+            or an output was renamed after the build ("build it again").
+        TypeError
+            If ``val_data`` is not a :class:`DataLoader`.
 
         See Also
         --------
@@ -2638,6 +2665,14 @@ class Modely:
                 "by the input names of the build it was made for: make it again "
                 "once the model is built again."
             )
+        for node in self._train_inputs:
+            shape = x_data[node.name].shape[1:]
+            if not _same_sizes(shape, node.shape.tuple):
+                raise ValueError(
+                    f"Model {self.name!r}: input {node.name!r} takes samples of "
+                    f"shape {node.shape.tuple}, and the data holds {shape}. Make "
+                    "the DataLoader for this model."
+                )
         mask = getattr(data, "mask", None)
         return x_data, None if mask is None else np.asarray(mask, dtype=np.float32)
 
@@ -2735,13 +2770,14 @@ class Modely:
             before training"). If ``epochs`` or ``batch_size`` is below 1,
             or ``lr`` is negative ("lr is a non-negative number"). If the
             data is empty, or lacks an Input the model reads ("which the data
-            does not hold"). If the optimizer name is unknown ("The supported
-            optimizers are"), or ``optimizer_kwargs`` holds
+            does not hold"), or holds it with another shape ("Make the
+            DataLoader for this model"). If the optimizer name is unknown
+            ("The supported optimizers are"), or ``optimizer_kwargs`` holds
             ``"learning_rate"``. If early stopping monitors a quantity
             training does not log ("which training does not log").
         TypeError
-            If ``train_data`` is not a :class:`DataLoader`, ``epochs`` or
-            ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
+            If ``train_data`` or ``val_data`` is not a :class:`DataLoader`,
+            ``epochs`` or ``batch_size`` not an integer, ``lr`` not a number, ``shuffle`` or
             ``verbose`` not ``True`` or ``False``, or ``early_stopping`` has
             another type.
 
@@ -2859,11 +2895,9 @@ class Modely:
         lr = _checked_float("", "lr", lr, minimum=0)
         shuffle = _checked_bool("", "shuffle", shuffle)
         verbose = _checked_bool("", "verbose", verbose)
-        if not hasattr(train_data, "as_dict"):
-            raise TypeError(
-                f"train_data is a DataLoader, got {type(train_data).__name__}: "
-                "DataLoader(model, source=...) lays the data out for training."
-            )
+        _check_loader("train_data", train_data)
+        if val_data is not None:
+            _check_loader("val_data", val_data)
 
         n_samples = len(train_data)
         if n_samples == 0:

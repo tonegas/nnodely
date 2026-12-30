@@ -72,7 +72,13 @@ class _Tree:
     """
 
     def __init__(self, urdf: str, joints=None):
-        xml = ET.fromstring(urdf)
+        try:
+            xml = ET.fromstring(urdf)
+        except ET.ParseError as error:
+            raise ValueError(
+                f"Robot: the URDF is no valid XML: {error}. Correct it, or give "
+                "the path of a .urdf file."
+            ) from error
         if xml.tag != "robot":
             raise ValueError(
                 f"Robot: a URDF has a <robot> root element, got <{xml.tag}>. Give "
@@ -90,6 +96,12 @@ class _Tree:
                     f"Robot: joint {joint.get('name')!r} is {kind}, and only fixed "
                     "bases with revolute, continuous, prismatic and fixed joints "
                     "are supported. Remove the joint, or make it fixed."
+                )
+            if kind not in ("revolute", "continuous", "prismatic", "fixed"):
+                raise ValueError(
+                    f"Robot: joint {joint.get('name')!r} has the type {kind!r}, "
+                    "which is none of revolute, continuous, prismatic and fixed. "
+                    "Correct the type of the joint in the URDF."
                 )
             children.setdefault(_link_of(joint, "parent"), []).append(joint)
             child_links.add(_link_of(joint, "child"))
@@ -537,7 +549,7 @@ class RobotDef:
         ------
         ValueError
             If ``urdf`` is no URDF text or path of a file, or the URDF is
-            not one tree, has a floating or planar joint, a link of a body
+            not one tree, has a joint of another type, a link of a body
             with a mass and an inertia no rigid body has, or a body with no
             mass.
 

@@ -10,6 +10,7 @@ import numpy as np
 
 from nnodely.constraints import Inertia, Positive, Rotation
 from nnodely.core.layer import Layer
+from nnodely.core.checks import _shown
 from nnodely.core.stream import Node, Stream
 from nnodely.layers.parameter import Constant, Parameter
 from nnodely.layers.transforms import _LEVI
@@ -509,6 +510,11 @@ class Robot:
 
     @classmethod
     def _from_config(cls, config: dict) -> Robot:
+        if not isinstance(config, dict) or "definition" not in config:
+            raise TypeError(
+                "The layers of a robot take a Robot, such as "
+                f"Robot(RobotDef.from_urdf('panda.urdf')), got {_shown(config)}."
+            )
         return cls(
             RobotDef._from_config(config["definition"]),
             gravity=tuple(config["gravity"]),

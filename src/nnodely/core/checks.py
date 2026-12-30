@@ -121,3 +121,11 @@ def _checked_name(owner: str, name) -> str:
         what = "a non-empty string without '/' or '\\'"
         _refuse(ValueError, owner, "name", what, name)
     return name
+
+
+def _check_loader(label: str, data) -> None:
+    if not hasattr(data, "as_dict"):
+        raise TypeError(
+            f"{label} is a DataLoader, got {type(data).__name__}: "
+            "DataLoader(model, source=...) lays the data out for the model."
+        )

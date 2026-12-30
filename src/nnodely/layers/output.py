@@ -1,3 +1,4 @@
+from nnodely.core.checks import _refuse
 from nnodely.core.dag import Table
 from nnodely.core.stream import Stream
 from nnodely.utils.printers import _table
@@ -37,6 +38,8 @@ class Output(Stream):
     ValueError
         When the model is built, if two of its outputs share a name ("has
         two different outputs named").
+    TypeError
+        If ``stream`` is not a stream ("stream is one stream").
 
     See Also
     --------
@@ -99,6 +102,8 @@ class Output(Stream):
     _loop_index: int | None = None
 
     def __init__(self, name: str, stream: Stream) -> None:
+        if not isinstance(stream, Stream):
+            _refuse(TypeError, f"Output {name!r}", "stream", "one stream", stream)
         super().__init__(
             name=name,
             dim=stream.shape.dim,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import keras
 import numpy as np
 
+from nnodely.core.checks import _check_loader
 from nnodely.core.minimizer import (
     MinimizerModel,
     _resolve_minimizer_terms,
@@ -374,6 +375,7 @@ def validate(
     if not model._minimizers:
         raise ValueError("No minimizers defined. Cannot infer validation targets.")
 
+    _check_loader("val_data", val_data)
     n_samples = len(val_data)
     if n_samples == 0:
         raise ValueError("Validation dataset is empty.")

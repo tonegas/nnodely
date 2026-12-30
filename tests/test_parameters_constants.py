@@ -1104,6 +1104,14 @@ def test_assign_refuses_a_value_of_another_layout():
         p.assign([1.0, 2.0])
 
 
+@pytest.mark.parametrize("value", [None, np.nan, [1.0, None]])
+def test_assign_refuses_nan_and_none_and_keeps_the_old_value(value):
+    (p,) = _built_with(Parameter("p", value=[1.0, 2.0], tw=1, dim=2))
+    with pytest.raises(ValueError, match="'p': the value assigned holds nan or None"):
+        p.assign(value)
+    np.testing.assert_allclose(np.ravel(p.value), [1.0, 2.0])
+
+
 def test_assign_needs_a_built_model():
     with pytest.raises(ValueError, match="build it first"):
         Parameter("p", value=1.0).assign(2.0)
