@@ -1006,6 +1006,8 @@ class _Warning(Layer):
         return _WarningImpl(name=self.name)
 
 
+# It warns where it is declared too.
+@pytest.mark.filterwarnings("ignore:a layer to look at")
 def test_save_shows_the_warnings_of_the_model_it_builds(tmp_path):
     # Once hidden: the model is built after, so nothing said them again.
     x = Input("sw_x", tw=1)

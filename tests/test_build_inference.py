@@ -1,3 +1,5 @@
+import warnings
+
 import keras
 import numpy as np
 import pytest
@@ -151,6 +153,85 @@ def test_jit_compile_sets_the_keras_model_as_train_compiles_it():
         keras_model = model._keras_inference_model
         assert keras_model is not None
         assert (keras_model.jit_compile, keras_model.run_eagerly) == (jit, eager)
+
+
+@pytest.mark.filterwarnings("ignore:__array__ implementation")
+def test_arrays_of_another_type_are_converted_with_a_warning():
+    model = _doubler("typed")
+    data = np.arange(6).reshape(3, 2, 1)
+    with pytest.warns(UserWarning, match="'typed_x' is int64"):
+        result = model({"typed_x": data.astype(np.int64)})
+    assert result["typed_y"].dtype == np.float32
+    np.testing.assert_allclose(result["typed_y"], 2.0 * data)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        for dtype in (np.float32, np.float64):  # float64: the default of NumPy
+            model({"typed_x": data.astype(dtype)})
+
+
+on_tensorflow = pytest.mark.skipif(
+    keras.backend.backend() != "tensorflow",
+    reason="only TensorFlow counts its compilations and warns of retracing",
+)
+
+
+@pytest.fixture
+def retracing_warnings(caplog, monkeypatch):
+    """The retracing warnings so far. TensorFlow gives two per process for the
+    calls of all models: a count of its own keeps the tests independent."""
+    from tensorflow.python.eager.polymorphic_function import polymorphic_function
+
+    name = "_frequent_tracing_detector_manager"
+    manager = type(getattr(polymorphic_function, name))
+    monkeypatch.setattr(polymorphic_function, name, manager())
+    return lambda: [r for r in caplog.records if "retracing" in r.getMessage()]
+
+
+@on_tensorflow
+def test_a_built_model_compiles_twice_at_most_whatever_the_batch():
+    # Once for the first shape, once for any batch.
+    model = _doubler("compiled")
+    for batch in range(1, 21):
+        model({"compiled_x": np.ones((batch, 2, 1), np.float32)})
+    keras_model = model._keras_inference_model
+    assert keras_model is not None
+    assert keras_model.predict_function.experimental_get_tracing_count() <= 2
+
+
+def test_setting_jit_compile_to_its_value_keeps_the_compiled_call():
+    model = _doubler("jit_same")
+    data = {"jit_same_x": np.ones((1, 2, 1), np.float32)}
+    model(data)
+    keras_model = model._keras_inference_model
+    assert keras_model is not None
+    compiled = keras_model.predict_function
+    model.jit_compile = "auto"
+    assert keras_model.predict_function is compiled
+    model.jit_compile = False
+    assert keras_model.predict_function is not compiled
+
+
+@on_tensorflow
+def test_many_models_called_once_do_not_warn_of_retracing(retracing_warnings):
+    for index in range(7):
+        model = _doubler(f"many{index}")
+        model({f"many{index}_x": np.ones((1, 2, 1), np.float32)})
+    assert not retracing_warnings()
+
+
+@on_tensorflow
+def test_a_function_of_the_user_still_warns_of_retracing(retracing_warnings):
+    import tensorflow as tf
+
+    model = _doubler("around")
+
+    @tf.function(autograph=False)
+    def scaled(value, gain):
+        return model({"around_x": value})["around_y"] * gain
+
+    for gain in range(7):  # a Python number: every value compiles again
+        scaled(tf.ones((1, 2, 1)), gain)
+    assert retracing_warnings()
 
 
 @pytest.mark.slow

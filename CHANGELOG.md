@@ -192,6 +192,15 @@ All notable changes to nnodely are recorded here. The format follows
 
 ### Fixed
 
+- **Calling many models on TensorFlow no longer warns of retracing.**
+  TensorFlow counts the compilations of all the models together, and took 5
+  different models for one compiled again and again. A `tf.function` of your
+  own still warns.
+- **A model called on NumPy arrays that are not `float32` says so** with a
+  warning, unless they are `float64`, the default of NumPy. The values are
+  converted as before.
+- **Setting `jit_compile` to the value it has** no longer compiles the model
+  again.
 - **An array on the left of a stream**, `k * x` or `k + x` with `k` a NumPy
   array, gave a NumPy array of streams, each `x` times one value of `k`.
   NumPy now leaves the operation to the stream, which gives the layer, as

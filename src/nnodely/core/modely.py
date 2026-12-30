@@ -179,7 +179,9 @@ class Modely:
 
     The array of an Input is laid out ``(batch, *S, T, *D)``, as the Input
     is declared: its ``shape`` gives ``S``, ``T`` and ``D``. An Input without
-    a window has no ``T`` axis. Arrays need not be ``float32``.
+    a window has no ``T`` axis. The model computes in ``float32``: NumPy arrays
+    of another type are converted, with a warning unless they are
+    ``float64``, the default of NumPy.
 
     A dict may hold more keys than the model reads. A key that names no Input
     of the model, such as a target or another column, is ignored. So the
@@ -670,6 +672,28 @@ class Modely:
         # NumPy arrays run as the setter of jit_compile set the Keras model,
         # and come back as NumPy arrays; tensors run op by op, gradient kept.
         model = self._keras_inference_model
+        if not tensors:
+            others = [
+                f"{node.name!r} is {dtype}"
+                for node, _ in given
+                if (dtype := np.asarray(inputs[node]).dtype)
+                not in (np.float32, np.float64)  # float64: the default of NumPy
+            ]
+            if others:
+                warnings.warn(
+                    f"Model {self.name!r} computes in float32, but its input "
+                    f"{', '.join(others)}: the values are converted, and a new "
+                    "type can compile the model again. Give float32 arrays, "
+                    "value.astype('float32').",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            if keras.backend.backend() == "tensorflow":
+                # TensorFlow counts the compilations of all the models
+                # together, and would warn of retracing once 5 different
+                # models are called, each compiled once.
+                model.make_predict_function()
+                model.predict_function._omit_frequent_tracing_warning = True
         with constraints._running(compiled=not tensors and model.jit_compile):
             results = model(arrays) if tensors else model.predict_on_batch(arrays)
         names = [output.name for output in self._outputs]
@@ -1117,6 +1141,7 @@ class Modely:
                 f"jit_compile is 'auto', True or False, got {value!r}: 'auto' "
                 "lets Keras decide, True compiles, False runs op by op."
             )
+        changed = value != self._jit_compile
         self._jit_compile = value
         model = self._keras_inference_model
         if model is not None:
@@ -1125,7 +1150,8 @@ class Modely:
             # predict function traced for the former value is dropped.
             model.jit_compile = None if value == "auto" else value
             model.run_eagerly = value is False
-            model.predict_function = None
+            if changed:
+                model.predict_function = None
 
     @property
     def built(self):
@@ -1158,7 +1184,8 @@ class Modely:
         model itself.
 
         Call it after the objectives and the feedbacks are declared: they add
-        to the graph that is built. Build again after a new objective. A
+        to the graph that is built. Build again after a new objective, not
+        before every call: the first call after a build compiles the model. A
         :class:`DataLoader` is made for the built model.
 
         Parameters
